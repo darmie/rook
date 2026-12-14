@@ -35,6 +35,7 @@ Source is UTF-8 text. The lexer turns it into tokens by maximal munch, with the 
 - `//` runs to the end of the line.
 - `/* ... */` can span lines and nests: `/* a /* b */ c */` is one comment. \[L0, Specified\]
 - `///` at the start of a declaration is a doc comment and is kept in the syntax tree for tools. To the compiler it is otherwise an ordinary `//` comment. \[L0, Proposed\]
+- `//!` is a module doc comment. It documents the file that contains it, not the declaration after it. All `//!` lines in a file are joined in source order and kept in the syntax tree for tools. To the compiler it is otherwise an ordinary `//` comment. \[L0, Proposed\]
 
 ### Statement termination
 
@@ -107,7 +108,7 @@ interp     = "%(" expr ")"
 ### Tokens
 
 ```
-punctuation:  ( ) [ ] { } , . : ; @ ? | & -> ..  ...
+punctuation:  ( ) [ ] { } , . : ; # ? | & ..  ...
 arithmetic:   + - * / %
 bitwise:      & | ^ ~ << >>
 comparison:   == != < <= > >=
@@ -133,14 +134,14 @@ Three tokens depend on context, and the lexer never decides them alone:
 
 ## Types
 
-A type is written after a colon (`x: Num`) or after `->` for a function result. Every type form fits one grammar:
+A type is written after a colon, both on a name (`x: Num`) and on a function result (`area(r: Num): Num`). Every type form fits one grammar:
 
 ```
 type       = postfix
 postfix    = primary { "?" }                          (* Option *)
 primary    = path [ typeargs ]
-           | "Func" "(" [ typelist ] ")" [ "->" type ]
-           | "Block" "(" [ typelist ] ")" [ "->" type ]
+           | "Func" "(" [ typelist ] ")" [ ":" type ]
+           | "Block" "(" [ typelist ] ")" [ ":" type ]
            | "&" [ "mut" ] type                       (* borrow, return types only *)
            | "Never" | "Self" | "_"
            | "(" type ")"
@@ -155,7 +156,7 @@ typelist   = type { "," type }
 | Named type | `Point`, `String`, `Num` | L0 |
 | Generic application | `List<Num>`, `Map<String, Point>` | L1 |
 | Option | `Point?` | L1 |
-| Function value | `Func(Num, Num) -> Num` | L1 |
+| Function value | `Func(Num, Num): Num` | L1 |
 | Typed fiber | `Fiber<Num, String>` | L1 |
 | Never returns | `Never` | L1 |
 | Non-escaping block | `Block(Num)` | L2 |
@@ -168,8 +169,8 @@ typelist   = type { "," type }
 ### Rules
 
 - A trailing `?` makes an option. `T??` is a syntax error, because an option of an option has no use here. \[Proposed\]
-- `?` binds tighter than `->`, so `Func(Num) -> Num?` is a function returning an option. Parentheses group when you want the other reading: `(Func(Num) -> Num)?`. \[Proposed\]
-- A function type with no `->` returns `Null`, the same as a function declaration with no `->`.
+- `?` binds tighter than the result `:`, so `Func(Num): Num?` is a function returning an option. Parentheses group when you want the other reading: `(Func(Num): Num)?`. \[Proposed\]
+- A function type with no result type returns `Null`, the same as a function declaration with no result type.
 - `Func(...)` is an owned closure value that can escape. `Block(...)` is a parameter type only and means a closure that is used during the call and cannot be stored. \[Specified\]
 - `&T` and `&mut T` are written only as a function's result type, where they say the result borrows from an argument. The parser accepts them in any type position so error messages can be good. The L3 checker rejects them everywhere else. \[Specified\]
 - `_` asks the compiler to infer that part of the type: `var xs: List<_> = List.new()`. It is an error in a declaration's signature. \[Proposed\]
@@ -188,8 +189,8 @@ bound      = path [ typeargs ] { "with" path [ typeargs ] }   (* several bounds:
 ```
 
 ```
-func max<T: Comparable>(a: T, b: T) -> T { a < b ? b : a }
-func dedupe<T: Hashable with Copy>(xs: List<T>) -> List<T> { ... }
+func max<T: Comparable>(a: T, b: T): T { a < b ? b : a }
+func dedupe<T: Hashable with Copy>(xs: List<T>): List<T> { ... }
 class Stack<T> { ... }
 protocol Iterable<T> { ... }
 ```
@@ -264,7 +265,7 @@ primary    = number | string | "true" | "false" | "null" | "this"
            | "unsafe" blockbody                       (* L4 *)
            | "(" expr ")"
 entry      = expr ":" expr
-closure    = [ "move" ] "{" [ "|" [ params ] "|" [ "->" type ] ] body "}"
+closure    = [ "move" ] "{" [ "|" [ params ] "|" [ ":" type ] ] body "}"
 ```
 
 | Form | Example | Notes |
@@ -369,11 +370,11 @@ A declaration introduces a name: an import, a module-level binding, a function, 
 
 ```
 decl       = { attr } ( import | binding | funcdecl | classdecl | protocoldecl )
-attr       = "@" ident [ "(" [ attrarg { "," attrarg } ] ")" ]
+attr       = "#" ident [ "(" [ attrarg { "," attrarg } ] ")" ]
 attrarg    = string | number | ident | ident "=" ( string | number | ident )
 ```
 
-An attribute sits on its own line or on the same line as its declaration. Attribute names are not keywords, and an unknown name is an error. The attributes in the language specification are `@link`, `@export`, `@packed`, `@align`, `@global_allocator`, `@panic_handler`, `@entry`, `@no_runtime`, `@abort_on_panic` and `@unsafe_sendable`.
+An attribute sits on its own line or on the same line as its declaration. Attribute names are not keywords, and an unknown name is an error. The attributes in the language specification are `#link`, `#export`, `#packed`, `#align`, `#global_allocator`, `#panic_handler`, `#entry`, `#no_runtime`, `#abort_on_panic` and `#unsafe_sendable`.
 
 ### Imports
 
@@ -408,21 +409,21 @@ funcdecl   = [ "volatile" ] [ "foreign" | "unsafe" ] "func" ident [ typeparams ]
              "(" [ params ] ")" [ result ] [ block ]
 params     = param { "," param }
 param      = [ "mut" | "take" ] ident ":" type
-result     = "->" type [ "from" "(" ident { "," ident } ")" ]
+result     = ":" type [ "from" "(" ident { "," ident } ")" ]
 ```
 
 | Form | Example | Notes |
 | --- | --- | --- |
-| Ordinary | `func area(r: Num) -> Num { 3.14159 * r * r }` | a one-expression body returns its value |
-| No result | `func greet(name: String) { ... }` | returns `Null`; there is no `-> Null` |
+| Ordinary | `func area(r: Num): Num { 3.14159 * r * r }` | a one-expression body returns its value |
+| No result | `func greet(name: String) { ... }` | returns `Null`; there is no `: Null` |
 | Exclusive borrow | `func fill(mut buf: List<UInt8>, v: UInt8) { ... }` | callers write `fill(mut b, 0)` |
 | Owned | `func consume(take s: Stream) { ... }` | the caller's variable is moved |
-| Pinned result | `func longer(a: String, b: String) -> &String from(a, b) { ... }` | optional; L3 infers it otherwise |
-| Generic | `func max<T: Comparable>(a: T, b: T) -> T { ... }` |  |
-| Never returns | `func halt() -> Never { ... }` |  |
+| Pinned result | `func longer(a: String, b: String): &String from(a, b) { ... }` | optional; L3 infers it otherwise |
+| Generic | `func max<T: Comparable>(a: T, b: T): T { ... }` |  |
+| Never returns | `func halt(): Never { ... }` |  |
 | Unsafe | `unsafe func putc(u: Ptr<Uart>, c: U8) { ... }` | callable only from `unsafe` code (L4) |
-| Foreign | `foreign func strlen(s: CString) -> USize` | no body; supplied by C (L4) |
-| Volatile foreign | `volatile foreign func readCycleCounter() -> U64` | never merged or reordered (L4) |
+| Foreign | `foreign func strlen(s: CString): USize` | no body; supplied by C (L4) |
+| Volatile foreign | `volatile foreign func readCycleCounter(): U64` | never merged or reordered (L4) |
 
 - Every parameter has a type. Closures are the only place a parameter type can be left off. There are no default values and no variadics.
 - A `foreign func` has no body. Every other `func` has one.
@@ -442,10 +443,10 @@ field      = [ "static" ] [ "volatile" ] ( "var" | "let" ) ident ":" type [ "=" 
 construct  = "construct" ident "(" [ params ] ")" block
 method     = [ "foreign" ] [ "static" | "mut" | "take" ] ident [ typeparams ]
              "(" [ params ] ")" [ result ] [ block ]
-getter     = [ "static" | "mut" | "take" ] ident [ "->" type ] block
+getter     = [ "static" | "mut" | "take" ] ident [ ":" type ] block
 setter     = [ "mut" ] ident "=" "(" param ")" block
 operator   = [ "mut" | "take" ] opname "(" [ params ] ")" [ result ] block
-           | opunary [ "->" type ] block
+           | opunary [ ":" type ] block
            | "[" params "]" [ result ] block
            | "[" params "]" "=" "(" param ")" block
 opname     = "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>"
@@ -457,18 +458,18 @@ deinit     = "deinit" block
 | Member | Example | Notes |
 | --- | --- | --- |
 | Constructor | `construct new(x: Num, y: Num) { _x = x  _y = y }` | called `Point.new(1, 2)`; any name is allowed |
-| Method | `dist(other: Point) -> Num { ... }` | identity is name plus arity |
-| Getter | `x { _x }` or `name -> String { _name }` | no parentheses at the call site |
+| Method | `dist(other: Point): Num { ... }` | identity is name plus arity |
+| Getter | `x { _x }` or `name: String { _name }` | no parentheses at the call site |
 | Setter | `mut x=(v: Num) { _x = v }` | called as `p.x = 3` |
-| Binary operator | `+(other: Point) -> Point { ... }` | `a + b` calls it |
+| Binary operator | `+(other: Point): Point { ... }` | `a + b` calls it |
 | Unary operator | `-{ Point.new(-_x, -_y) }` | no parameter list |
-| Subscript | `[i: Num] -> T { ... }` and `[i: Num]=(v: T) { ... }` |  |
+| Subscript | `[i: Num]: T { ... }` and `[i: Num]=(v: T) { ... }` |  |
 | Exclusive receiver | `mut append(b: UInt8) { ... }` | the method may change `this` |
-| Owning receiver | `take finish() -> Report { ... }` | consumes `this` |
+| Owning receiver | `take finish(): Report { ... }` | consumes `this` |
 | Static | `static origin { Point.new(0, 0) }` | no `this`; static state is `static var __count` |
 | Field | `var _x: Num`, `let _id: U32` | explicit declaration; see rules |
 | Deinit | `deinit { close(_fd) }` | runs when the value is dropped; borrows `this` exclusively |
-| Foreign method | `foreign read(n: USize) -> USize` | body supplied by the host (L4) |
+| Foreign method | `foreign read(n: USize): USize` | body supplied by the host (L4) |
 
 ### Class rules
 
@@ -492,8 +493,8 @@ signature    = same as member but with no block
 
 ```
 protocol Comparable {
-  <(other: Self) -> Bool          // required: no body
-  >(other: Self) -> Bool { other < this }   // default implementation
+  <(other: Self): Bool            // required: no body
+  >(other: Self): Bool { other < this }     // default implementation
 }
 ```
 
@@ -512,7 +513,7 @@ Ownership adds four words to the syntax (`mut`, `take`, `move`, `from`) and thre
 | `take name(...)` | before a method name | the method consumes `this` | L2 |
 | `mut x=(v)` | before a setter name | a setter borrows `this` exclusively | L2 |
 | `move { \|e\| ... }` | before a closure | moves every captured variable into the closure | L2 |
-| `-> &T`, `-> &mut T` | in a result type | the result borrows from an argument | L3 |
+| `: &T`, `: &mut T` | in a result type | the result borrows from an argument | L3 |
 | `from(a, b)` | after a result type | pins which arguments the result borrows from | L3 |
 | `view class C` | class declaration | a value that borrows from its source and cannot be stored | L3 |
 | `Block(...)` | parameter type | a closure used during the call, which cannot escape | L2 |
@@ -522,7 +523,7 @@ Ownership adds four words to the syntax (`mut`, `take`, `move`, `from`) and thre
 class Buffer {
   construct new() { _bytes = List<UInt8>.new() }
   mut append(b: UInt8) { _bytes.add(b) }                 // exclusive receiver
-  take finish() -> List<UInt8> { _bytes }                // consumes the buffer
+  take finish(): List<UInt8> { _bytes }                  // consumes the buffer
   len { _bytes.count }                                // shared receiver, no marker
   deinit { System.print("dropped") }
 }
@@ -540,7 +541,7 @@ var bytes = b.finish()       // `b` is moved out; using it again is an error
 - `take` has no call-site marker, so `consume(s)` moves `s` when `consume` takes it. This follows the recommendation under open question 1 in the language specification. If the answer changes, the grammar adds `"take"` to `arg` and nothing else moves. \[Proposed\]
 - A method call writes no marker for the receiver. `buf.append(1)` borrows `buf` exclusively because `append` is declared `mut`.
 - `mut` and `take` cannot both appear on one parameter or method.
-- `&T` and `&mut T` are accepted wherever a type is, so the checker can report a good error. They are legal only as a function result and the checker rejects them elsewhere. `-> &String` is inferred to borrow from the arguments its body may return, unless `from(...)` pins the answer.
+- `&T` and `&mut T` are accepted wherever a type is, so the checker can report a good error. They are legal only as a function result and the checker rejects them elsewhere. `: &String` is inferred to borrow from the arguments its body may return, unless `from(...)` pins the answer.
 - `from(...)` lists parameter names, and every name must be a parameter of the same function. It is meaningful only after a borrow result or a `view class` result.
 - A `view class` is declared the same way as any class, with the word `view` in front. It has no other syntax of its own.
 - A `Block(...)` parameter accepts a trailing block. A `Func(...)` parameter needs an owning closure, so pass `move { ... }` when the closure captures anything by value.
@@ -558,17 +559,17 @@ The systems tiers add no new expression forms beyond `unsafe`. They add class ki
 
 | Attribute | Written on | Arguments | Tier |
 | --- | --- | --- | --- |
-| `@link("c")` | a `foreign func` | library name as a string | L4 |
-| `@export("name")` | a `func` | the C symbol to export | L4 |
-| `@packed` | a `foreign class` | none; removes padding | L4 |
-| `@align(64)` | a `foreign class` | alignment in bytes | L4 |
-| `@unsafe_sendable` | a `foreign class` | none; the programmer's promise | L5 |
-| `@global_allocator` | a class implementing `Allocator` | none | L6 |
-| `@panic_handler` | a `func` returning `Never` | none | L6 |
-| `@entry` | a `func` returning `Never` | none | L6 |
-| `@no_runtime`, `@abort_on_panic` | a package | none; see Freestanding in the language specification | L6 |
+| `#link("c")` | a `foreign func` | library name as a string | L4 |
+| `#export("name")` | a `func` | the C symbol to export | L4 |
+| `#packed` | a `foreign class` | none; removes padding | L4 |
+| `#align(64)` | a `foreign class` | alignment in bytes | L4 |
+| `#unsafe_sendable` | a `foreign class` | none; the programmer's promise | L5 |
+| `#global_allocator` | a class implementing `Allocator` | none | L6 |
+| `#panic_handler` | a `func` returning `Never` | none | L6 |
+| `#entry` | a `func` returning `Never` | none | L6 |
+| `#no_runtime`, `#abort_on_panic` | a package | none; see Freestanding in the language specification | L6 |
 
-An attribute is part of the declaration it precedes. `@repr(C)` is implicit on every `foreign class` and cannot be written.
+An attribute is part of the declaration it precedes. `#repr(C)` is implicit on every `foreign class` and cannot be written.
 
 ### Foreign classes and volatile fields
 
@@ -578,11 +579,11 @@ foreign class Header {
   var len: U16
   var _flags: U16
   construct new(magic: U32, len: U16) { this.magic = magic  this.len = len  _flags = 0 }
-  isValid -> Bool { magic == 0xCAFEF00D }
+  isValid: Bool { magic == 0xCAFEF00D }
 }
 
-@packed foreign class WireHeader { var tag: U8  var size: U32 }
-@align(64) foreign class CacheLine { var words: Array<U64, 8> }
+#packed foreign class WireHeader { var tag: U8  var size: U32 }
+#align(64) foreign class CacheLine { var words: Array<U64, 8> }
 
 foreign class Uart {
   volatile var data: U32
@@ -614,11 +615,11 @@ let b = unsafe { p.offset(4).read() }
 ### Calling C and being called
 
 ```
-@link("c")
-foreign func strlen(s: CString) -> USize
+#link("c")
+foreign func strlen(s: CString): USize
 
-@export("rook_on_event")
-func onEvent(code: I32) -> I32 { ... }      // callable from C
+#export("rook_on_event")
+func onEvent(code: I32): I32 { ... }        // callable from C
 ```
 
 The C-style numeric aliases (`I8` to `I64`, `U8` to `U64`, `F32`, `F64`) name the same types as `Int8` to `Int64`, `UInt8` to `UInt64`, `Float` and `Double`, and work anywhere a type does. `ISize`, `USize` and `Ptr<T>` are ordinary type names too, and all of them appear in foreign signatures like any other type. \[Proposed\]
@@ -662,22 +663,22 @@ let g = lock.lock()                            // Guard<T>, unlocks on drop
 hits.fetchAdd(1, SeqCst)
 ```
 
-`Task<T>`, `Arc<T>`, `Atomic<T>`, `Mutex<T>`, `Channel<T>`, `Sendable`, `Sync` and the orderings `Relaxed`, `Acquire`, `Release`, `AcqRel` and `SeqCst` are library names. There is no syntax for them beyond what ordinary calls and trailing blocks already give. `Sendable` and `Sync` are checked by the compiler and are not written in a `with` clause, except through `@unsafe_sendable`.
+`Task<T>`, `Arc<T>`, `Atomic<T>`, `Mutex<T>`, `Channel<T>`, `Sendable`, `Sync` and the orderings `Relaxed`, `Acquire`, `Release`, `AcqRel` and `SeqCst` are library names. There is no syntax for them beyond what ordinary calls and trailing blocks already give. `Sendable` and `Sync` are checked by the compiler and are not written in a `with` clause, except through `#unsafe_sendable`.
 
 ### Freestanding
 
 ```
-@global_allocator
+#global_allocator
 class BumpAllocator is Object with Allocator {
-  mut alloc(size: USize, align: USize) -> Ptr<U8> { ... }
+  mut alloc(size: USize, align: USize): Ptr<U8> { ... }
   mut free(p: Ptr<U8>, size: USize, align: USize) { ... }
 }
 
-@panic_handler
-func onPanic(info: PanicInfo) -> Never { halt() }
+#panic_handler
+func onPanic(info: PanicInfo): Never { halt() }
 
-@entry
-func start() -> Never { ... }
+#entry
+func start(): Never { ... }
 ```
 
 ## Complete grammar
@@ -690,7 +691,7 @@ The whole language fits in the productions below. The grammar is LL(2) except fo
 module       = { item }
 item         = { attr } ( import | funcdecl | classdecl | protocoldecl | statement )
 
-attr         = "@" ident [ "(" [ attrarg { "," attrarg } ] ")" ]
+attr         = "#" ident [ "(" [ attrarg { "," attrarg } ] ")" ]
 attrarg      = string | number | ident | ident "=" ( string | number | ident )
 
 import       = "import" string [ "for" importitem { "," importitem } | "as" ident ]
@@ -700,7 +701,7 @@ funcdecl     = [ "volatile" ] [ "foreign" | "unsafe" ] "func" ident [ typeparams
                "(" [ params ] ")" [ result ] [ block ]       (* block absent only if foreign *)
 params       = param { "," param }
 param        = [ "mut" | "take" ] ident ":" type
-result       = "->" type [ "from" "(" ident { "," ident } ")" ]
+result       = ":" type [ "from" "(" ident { "," ident } ")" ]
 typeparams   = "<" typeparam { "," typeparam } ">"
 typeparam    = ident [ ":" bound ]
 bound        = path [ typeargs ] { "with" path [ typeargs ] }
@@ -713,10 +714,10 @@ field        = [ "static" ] [ "volatile" ] ( "var" | "let" ) ident ":" type [ "=
 construct    = "construct" ident "(" [ params ] ")" block
 method       = [ "foreign" ] [ "static" | "mut" | "take" ] ident [ typeparams ]
                "(" [ params ] ")" [ result ] [ block ]       (* block absent only if foreign *)
-getter       = [ "static" | "mut" | "take" ] ident [ "->" type ] block
+getter       = [ "static" | "mut" | "take" ] ident [ ":" type ] block
 setter       = [ "mut" ] ident "=" "(" param ")" block
 operator     = [ "mut" | "take" ] opname "(" [ params ] ")" [ result ] block
-             | opunary [ "->" type ] block
+             | opunary [ ":" type ] block
              | "[" params "]" [ result ] block
              | "[" params "]" "=" "(" param ")" block
 opname       = "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>"
@@ -734,7 +735,7 @@ protomember  = { attr } ( method | getter | setter | operator )  (* block option
 ```
 type         = primary { "?" }
 primary      = path [ typeargs ]
-             | ( "Func" | "Block" ) "(" [ typelist ] ")" [ "->" type ]
+             | ( "Func" | "Block" ) "(" [ typelist ] ")" [ ":" type ]
              | "&" [ "mut" ] type
              | "Never" | "Self" | "_"
              | "(" type ")"
@@ -796,7 +797,7 @@ primaryexpr  = number | string | "true" | "false" | "null" | "this"
              | "unsafe" block
              | "(" expr ")"
 entry        = expr ":" expr
-closure      = [ "move" ] "{" [ "|" [ cparams ] "|" [ "->" type ] ] { statement } "}"
+closure      = [ "move" ] "{" [ "|" [ cparams ] "|" [ ":" type ] ] { statement } "}"
 cparams      = cparam { "," cparam }
 cparam       = [ "mut" | "take" ] ident [ ":" type ]
 ```
@@ -854,7 +855,7 @@ Two consequences are worth stating plainly:
 
 | Area | Wren | Rook |
 | --- | --- | --- |
-| Functions | none; use `Fn.new { }` | `func name(params) -> T { }` |
+| Functions | none; use `Fn.new { }` | `func name(params): T { }` |
 | Closures | `Fn.new { \|x\| ... }` | `{ \|x\| ... }` is a value; `Fiber.new { }` unchanged |
 | Types | none | annotations on parameters, results, bindings and fields |
 | Bindings | `var` only | `let` and `var` |
@@ -885,6 +886,6 @@ These are new. They were found while writing the grammar and are not in the lang
 7. **Default protocol methods.** The specification shows only bodiless signatures. This reference allows a body as a default.
 8. **Statement ends without a separator.** Two statements on one line with no `;` are accepted when the next token cannot continue the first. Requiring `;` would be stricter and simpler to parse.
 9. **Pointer member access.** `uart.status` auto-dereferences a `Ptr<Uart>` inside `unsafe`. The alternative is an explicit method such as `uart.get().status`.
-10. **Doc comments.** `///` is reserved but has no defined markup. Choose Markdown, or leave it as plain text for now.
+10. **Doc comments.** `///` and `//!` are reserved but have no defined markup. Choose Markdown, or leave it as plain text for now.
 
 The open questions in the language specification (`take` marker, field declarations, `volatile` scope, protocol syntax and the rest) also change the grammar. Each one is a local edit to a single production, and none changes the overall shape.

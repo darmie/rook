@@ -1,0 +1,13 @@
+[workspace]
+members = ["common", "parser", "compiler", "diagnostics"]
+
+
+[package]
+name = "rook"
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+ariadne = "0.6.0"
+rook-common = { path = "common" }
+rook-diagnostics = { path = "diagnostics" }

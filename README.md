@@ -14,7 +14,7 @@ Rook is a statically typed systems language with the feel of a scripting languag
 class Buffer {
   construct new() { _bytes = List<UInt8>.new() }
   mut append(b: UInt8) { _bytes.add(b) }
-  take finish() -> List<UInt8> { _bytes }
+  take finish(): List<UInt8> { _bytes }
 }
 
 func fill(mut buf: Buffer, n: Num) {
