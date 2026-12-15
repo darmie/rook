@@ -945,7 +945,7 @@ This is a raw string literal
     fn test_strings_unicode_escape() {
         let source = r#""\u{0041}\u{00e9}""#;
         let (lexemes, _docs, errors) = lex(source);
-        assert!(errors.is_empty());
+        assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(lexemes[0].text, "A\u{e9}");
     }
 
