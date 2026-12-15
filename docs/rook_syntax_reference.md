@@ -96,11 +96,17 @@ digits     = digit { digit | "_" }
 ```
 string     = "\"" { char | escape | interp } "\""
            | "\"\"\"" { any char, no escapes, no interpolation } "\"\"\""
-escape     = "\\" ( "n" | "t" | "r" | "0" | "\\" | "\"" | "%" | "u{" hexdigit {hexdigit} "}" )
+escape     = "\\" ( "0" | "a" | "b" | "e" | "f" | "n" | "r" | "t" | "v" | "\\" | "\"" | "%"
+                  | "x" hexdigit hexdigit
+                  | "u{" hexdigit {hexdigit} "}" )
 interp     = "%(" expr ")"
 ```
 
-- `\n \t \\ \" \%` are Specified. `\r`, `\0` and `\u{1F600}` are Proposed.
+- `\n \t \\ \" \%` are Specified. `\0`, `\a`, `\b`, `\e`, `\f`, `\r`, `\v`, `\xHH` and `\u{...}` are Proposed.
+- `\a` (alert), `\b` (backspace), `\e` (escape), `\f` (form feed) and `\v` (vertical tab) come from Wren.
+- `\xHH` takes exactly two hex digits and names a code point from U+0000 to U+00FF.
+- `\u{...}` takes hex digits and names any Unicode code point, as in `\u{1F600}`. A surrogate or a value above `10FFFF` is an error.
+- Any other escape is an error.
 - `%(expr)` evaluates `expr` and inserts its `toString`. The expression can contain strings that themselves interpolate, to any depth.
 - A triple-quoted string is raw: backslashes and `%(` mean themselves. It may span lines. If the opening `"""` is followed directly by a newline, that newline is not part of the string. \[Proposed\]
 - There is no character literal. A single code point is a `String` of one code point, or a `U32` written as a number.
@@ -867,7 +873,7 @@ Two consequences are worth stating plainly:
 | Generics | none | `<T: Bound>` on functions, classes and protocols |
 | Imports | `import "m" for A, B` | same, plus `as` aliases and `import "m" as m` |
 | Foreign | `foreign class` is an opaque host object | `foreign class` is a flat C layout with explicit fields |
-| Strings | `"..."`, `%(...)`, `"""..."""` | same, plus `\r`, `\0`, `\u{...}` |
+| Strings | `"..."`, `%(...)`, `"""..."""` | same, except that `\u{...}` replaces `\uHHHH` and `\UHHHHHHHH`, and `\x` names a code point, not a byte |
 | Ranges, maps, lists | `..`, `...`, `{}`, `[]` | same |
 | Operators | `+ - * / % & \| ^ ~ ! << >> < <= > >= == != && \|\| ?:` | same set, plus compound assignment (+= and the like) |
 | Fibers | `Fiber.new`, `call`, `yield` | same, plus `Fiber<In, Out>` |

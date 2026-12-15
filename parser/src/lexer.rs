@@ -470,16 +470,10 @@ fn lex_string(
                         );
                     }
                 }
-                b'u' => {
-                    if let Some(c) = lex_hex_escape(source, pos, 4) {
-                        buf.push(c);
-                    } else {
-                        diagnostics.push(
-                            Diagnostic::error("invalid unicode escape")
-                                .with_label(*pos - 1..*pos + 4, "here"),
-                        );
-                    }
-                }
+                b'u' => match lex_unicode_escape(source, pos) {
+                    Err(d) => diagnostics.push(d),
+                    Ok(c) => buf.push(c),
+                },
                 b'U' => {
                     if let Some(c) = lex_hex_escape(source, pos, 8) {
                         buf.push(c);
@@ -632,6 +626,42 @@ fn lex_hex_escape(source: &str, pos: &mut usize, count: usize) -> Option<char> {
     let code = u32::from_str_radix(hex, 16).ok()?;
     *pos += count; // advance past the hex digits (caller will +1 more)
     char::from_u32(code)
+}
+
+fn lex_unicode_escape(source: &str, pos: &mut usize) -> Result<char, Diagnostic> {
+    let bytes = source.as_bytes();
+    let backslash = *pos - 1;
+    *pos += 1; // consume `u`
+
+    if bytes.get(*pos) != Some(&b'{') {
+        *pos -= 1;
+        return Err(Diagnostic::error("Invalid unicode escape")
+            .with_label(backslash..*pos + 1, "missing '{'"));
+    }
+
+    let start = *pos + 1;
+
+    while *pos < source.len() && (bytes[*pos] != b'}' && bytes[*pos] != b'"') {
+        *pos += 1;
+    }
+
+    if bytes.get(*pos) != Some(&b'}') {
+        *pos -= 1;
+        return Err(Diagnostic::error("Unterminated unicode escape")
+            .with_label(backslash..*pos + 1, "invalid unicode escape"));
+    }
+
+    let hex = &source[start..*pos];
+    
+    let code = if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        None
+    };
+
+    code.and_then(char::from_u32).ok_or_else(|| {
+        Diagnostic::error("Invalid unicode").with_label(backslash..*pos, "not a Unicode character")
+    })
 }
 
 #[cfg(test)]
@@ -913,10 +943,38 @@ This is a raw string literal
 
     #[test]
     fn test_strings_unicode_escape() {
-        let source = r#""\u0041\u00e9""#;
+        let source = r#""\u{0041}\u{00e9}""#;
         let (lexemes, _docs, errors) = lex(source);
         assert!(errors.is_empty());
         assert_eq!(lexemes[0].text, "A\u{e9}");
+    }
+
+    #[test]
+    fn test_strings_unicode_escape_error() {
+        let sources = [r#""\u{0041""#, r#""\u{""#];
+        for source in sources {
+            let (_, _docs, errors) = lex(source);
+            for error in &errors {
+                error.eprint(source);
+            }
+            assert!(!errors.is_empty());
+            assert!(errors[0].message.contains("Unterminated unicode escape"));
+        }
+    }
+
+    #[test]
+    fn test_unterminated_string_unicode_escape_error() {
+        let sources = [r#""\u"#, r#""\u41"#];
+        for source in sources {
+            let (_, _docs, errors) = lex(source);
+
+            for error in &errors {
+                error.eprint(source);
+            }
+            assert!(!errors.is_empty());
+            assert!(errors[0].message.contains("Invalid unicode escape"));
+            assert!(errors[1].message.contains("Unterminated string literal"));
+        }
     }
 
     #[test]
