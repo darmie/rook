@@ -269,21 +269,25 @@ pub fn lex(source: &str) -> (Vec<Lexeme>, Vec<Docs>, Vec<Diagnostic>) {
         // Skip comments and capture them as docs
         {
             // Extract Module and Declaration comments
-            if pos + 1 < source.len() && &source[pos..pos + 2] == "//" {
+            if pos + 1 < source.len() && &bytes[pos..pos + 2] == b"//".as_slice() {
                 // Line comment
                 let start = pos;
                 let mut marker = 0;
-                let kind = if pos + 3 < source.len() && &source[pos..pos + 3] == "///" {
+                let kind = if pos + 3 < source.len() && &bytes[pos..pos + 3] == b"///".as_slice() {
                     pos += 3;
                     marker = if bytes[pos] != b' ' { pos } else { pos + 1 };
                     DocKind::Declaration
-                } else if pos + 3 < source.len() && &source[pos..pos + 3] == "//!" {
+                } else if pos + 3 < source.len() && &bytes[pos..pos + 3] == b"//!".as_slice() {
                     pos += 3;
                     marker = if bytes[pos] != b' ' { pos } else { pos + 1 };
                     DocKind::Module
                 } else {
                     pos += 2;
-                    marker = if bytes[pos] != b' ' { pos } else { pos + 1 };
+                    marker = if bytes.get(pos) != Some(&b' ') {
+                        pos
+                    } else {
+                        (pos + 1).min(source.len())
+                    };
                     DocKind::Declaration
                 };
 
@@ -301,23 +305,23 @@ pub fn lex(source: &str) -> (Vec<Lexeme>, Vec<Docs>, Vec<Diagnostic>) {
             }
 
             // Block comments (with nesting support)
-            if pos + 1 < source.len() && &source[pos..pos + 2] == "/*" {
+            if pos + 1 < source.len() && &bytes[pos..pos + 2] == b"/*".as_slice() {
                 let start = pos;
                 pos += 2; // consume the opening "/*"
-                let mut marker = pos + 1; // start of the comment content
+                let mut marker = pos; // start of the comment content
                 let mut depth = 1;
 
-                marker = if bytes[marker] != b' ' {
+                marker = if bytes.get(marker) != Some(&b' ') {
                     marker
                 } else {
-                    marker + 1
+                    (marker + 1).min(source.len())
                 };
 
                 while pos + 1 < source.len() && depth > 0 {
-                    if &source[pos..pos + 2] == "/*" {
+                    if &bytes[pos..pos + 2] == b"/*".as_slice() {
                         depth += 1;
                         pos += 2;
-                    } else if &source[pos..pos + 2] == "*/" {
+                    } else if &bytes[pos..pos + 2] == b"*/".as_slice() {
                         depth -= 1;
                         pos += 2;
                     } else {
@@ -328,15 +332,18 @@ pub fn lex(source: &str) -> (Vec<Lexeme>, Vec<Docs>, Vec<Diagnostic>) {
                 let span = start..pos;
 
                 if depth > 0 {
+                    pos = source.len();
                     diagnostics.push(
                         Diagnostic::error("Unterminated block comment")
                             .with_label(start..pos, "comment starts here"),
                     );
                 }
 
+                let end = if depth == 0 { pos - 2 } else { pos };
+
                 docs.push(Docs {
                     span: span.clone(),
-                    docs: source[marker..pos].to_string(),
+                    docs: source[marker.min(end)..end].to_string(),
                     kind: DocKind::Declaration,
                 });
                 continue;
@@ -346,7 +353,7 @@ pub fn lex(source: &str) -> (Vec<Lexeme>, Vec<Docs>, Vec<Diagnostic>) {
         // Handle string literals and interpolation
         if bytes[pos] == b'"' {
             // Handle raw string literals
-            if pos + 2 < source.len() && &source[pos..pos + 3] == "\"\"\"" {
+            if pos + 2 < source.len() && &bytes[pos..pos + 3] == b"\"\"\"".as_slice() {
                 let start = pos;
 
                 pos += 3; // consume the opening triple quotes
@@ -354,7 +361,7 @@ pub fn lex(source: &str) -> (Vec<Lexeme>, Vec<Docs>, Vec<Diagnostic>) {
                 let marker = pos; // start of the string content
 
                 let end = loop {
-                    if pos + 2 < source.len() && &source[pos..pos + 3] == "\"\"\"" {
+                    if pos + 2 < source.len() && &bytes[pos..pos + 3] == b"\"\"\"".as_slice() {
                         pos += 3;
                         break pos - 3;
                     }
@@ -485,11 +492,17 @@ fn lex_string(
                     }
                 }
                 _ => {
+                    let chars = if let Some(string) = source[*pos..].chars().next() {
+                        string
+                    } else {
+                        ' '
+                    };
                     diagnostics.push(
-                        Diagnostic::error(format!("unknown escape sequence '\\{}'", esc as char))
-                            .with_label(*pos - 1..*pos + 1, "here"),
+                        Diagnostic::error(format!("unknown escape sequence '\\{}'", chars))
+                            .with_label(*pos - 1..*pos + chars.len_utf8(), "here"),
                     );
-                    buf.push(esc as char);
+                    buf.push(chars);
+                    *pos += chars.len_utf8() - 1;
                 }
             }
             *pos += 1; // consume the escaped character
@@ -622,7 +635,7 @@ fn lex_hex_escape(source: &str, pos: &mut usize, count: usize) -> Option<char> {
     if end > source.len() {
         return None;
     }
-    let hex = &source[start..end];
+    let hex = source.get(start..end)?;
     let code = u32::from_str_radix(hex, 16).ok()?;
     *pos += count; // advance past the hex digits (caller will +1 more)
     char::from_u32(code)
