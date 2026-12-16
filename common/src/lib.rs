@@ -1,3 +1,5 @@
+pub mod interner;
+
 use std::ops::Range;
 
 /// Byte offset range into source text.
