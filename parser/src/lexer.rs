@@ -212,9 +212,9 @@ pub enum Token {
 /// A lexeme is a token with its span and the original text.
 #[derive(Debug, Clone)]
 pub struct Lexeme {
-    token: Token,
-    span: Span,
-    text: String,
+    pub token: Token,
+    pub span: Span,
+    pub text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -652,7 +652,7 @@ fn lex_unicode_escape(source: &str, pos: &mut usize) -> Result<char, Diagnostic>
     }
 
     let hex = &source[start..*pos];
-    
+
     let code = if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         u32::from_str_radix(hex, 16).ok()
     } else {
@@ -665,7 +665,7 @@ fn lex_unicode_escape(source: &str, pos: &mut usize) -> Result<char, Diagnostic>
 }
 
 #[cfg(test)]
-mod tests {
+mod lexer_tests {
     use super::*;
 
     fn lex_tokens(source: &str) -> Vec<Token> {
@@ -1283,5 +1283,552 @@ This is a raw string literal
                 Token::RightBrace,
             ]
         );
+    }
+
+    // ---- Punctuation, operators and numbers ----
+
+    #[test]
+    fn test_semicolon_and_hash_bang() {
+        assert_eq!(
+            lex_tokens("; #! #"),
+            vec![Token::Semicolon, Token::HashBang, Token::Hash]
+        );
+        assert_eq!(lex_tokens("# !"), vec![Token::Hash, Token::Bang]);
+    }
+
+    #[test]
+    fn test_attribute_forms() {
+        use Token::*;
+        assert_eq!(
+            lex_tokens("#link(c)"),
+            vec![Hash, Ident, LeftParen, Ident, RightParen]
+        );
+        assert_eq!(lex_tokens("#hidden = true"), vec![Hash, Ident, Eq, True]);
+        assert_eq!(
+            lex_tokens("#platform = macOS"),
+            vec![Hash, Ident, Eq, Ident]
+        );
+        assert_eq!(lex_tokens("#!runtime"), vec![HashBang, Ident]);
+        assert_eq!(
+            lex_tokens(r#"#doc(brief = "sum", example = 1)"#),
+            vec![
+                Hash, Ident, LeftParen, Ident, Eq, StringLit, Comma, Ident, Eq, Number, RightParen
+            ]
+        );
+    }
+
+    #[test]
+    fn test_field_and_static_field_text() {
+        let (lexemes, _, errors) = lex("_x __y a_b _a1 __a1");
+        assert!(errors.is_empty());
+        let tokens: Vec<_> = lexemes.iter().map(|l| l.token.clone()).collect();
+        assert_eq!(
+            tokens,
+            vec![
+                Token::Field,
+                Token::StaticField,
+                Token::Ident,
+                Token::Field,
+                Token::StaticField,
+            ]
+        );
+        let texts: Vec<_> = lexemes.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, vec!["_x", "__y", "a_b", "_a1", "__a1"]);
+    }
+
+    #[test]
+    fn test_range_operators_between_numbers() {
+        assert_eq!(
+            lex_tokens("1..5"),
+            vec![Token::Number, Token::DotDot, Token::Number]
+        );
+        assert_eq!(
+            lex_tokens("1...5"),
+            vec![Token::Number, Token::DotDotDot, Token::Number]
+        );
+        assert_eq!(lex_texts("1.5..2.5"), vec!["1.5", "..", "2.5"]);
+        assert_eq!(
+            lex_tokens("a..b"),
+            vec![Token::Ident, Token::DotDot, Token::Ident]
+        );
+    }
+
+    #[test]
+    fn test_number_followed_by_dot() {
+        assert_eq!(lex_texts("3.abs"), vec!["3", ".", "abs"]);
+        assert_eq!(lex_tokens("3."), vec![Token::Number, Token::Dot]);
+    }
+
+    #[test]
+    fn test_minus_is_never_part_of_a_number() {
+        assert_eq!(lex_tokens("-5"), vec![Token::Minus, Token::Number]);
+        assert_eq!(
+            lex_tokens("a-5"),
+            vec![Token::Ident, Token::Minus, Token::Number]
+        );
+        assert_eq!(
+            lex_tokens("2e-3"),
+            vec![Token::Number],
+            "an exponent sign belongs to the number"
+        );
+    }
+
+    #[test]
+    fn test_operators_without_spaces() {
+        use Token::*;
+        assert_eq!(
+            lex_tokens("a+b-c*d/e%f"),
+            vec![
+                Ident, Plus, Ident, Minus, Ident, Star, Ident, Slash, Ident, Percent, Ident
+            ]
+        );
+        assert_eq!(
+            lex_tokens("a&&b||c"),
+            vec![Ident, AmpAmp, Ident, PipePipe, Ident]
+        );
+        assert_eq!(
+            lex_tokens("a<=b>=c==d!=e"),
+            vec![Ident, LtEq, Ident, GtEq, Ident, EqEq, Ident, BangEq, Ident]
+        );
+        assert_eq!(lex_tokens("a<<b>>c"), vec![Ident, LtLt, Ident, GtGt, Ident]);
+        assert_eq!(lex_tokens("x+=1"), vec![Ident, PlusEq, Number]);
+    }
+
+    #[test]
+    fn test_longest_operator_wins() {
+        use Token::*;
+        assert_eq!(lex_tokens("a<<=b"), vec![Ident, LtLtEq, Ident]);
+        assert_eq!(lex_tokens("a< =b"), vec![Ident, Lt, Eq, Ident]);
+        assert_eq!(lex_tokens("a&&&b"), vec![Ident, AmpAmp, Amp, Ident]);
+        assert_eq!(lex_tokens("a|||b"), vec![Ident, PipePipe, Pipe, Ident]);
+        assert_eq!(lex_tokens("!!a"), vec![Bang, Bang, Ident]);
+        assert_eq!(lex_tokens("a!=b"), vec![Ident, BangEq, Ident]);
+    }
+
+    #[test]
+    fn test_nested_generic_close_lexes_as_shift() {
+        use Token::*;
+        assert_eq!(
+            lex_tokens("List<List<Num>>"),
+            vec![Ident, Lt, Ident, Lt, Ident, GtGt]
+        );
+        assert_eq!(
+            lex_tokens("var x: List<List<Num>>= y"),
+            vec![
+                Var, Ident, Colon, Ident, Lt, Ident, Lt, Ident, GtGtEq, Ident
+            ]
+        );
+    }
+
+    // ---- Declarations and expressions ----
+
+    #[test]
+    fn test_class_header_tokens() {
+        use Token::*;
+        assert_eq!(
+            lex_tokens("class Dog is Animal {}"),
+            vec![Class, Ident, Is, Ident, LeftBrace, RightBrace]
+        );
+        assert_eq!(
+            lex_tokens("foreign class Handle {}"),
+            vec![Foreign, Class, Ident, LeftBrace, RightBrace]
+        );
+        assert_eq!(
+            lex_tokens("class Map<K, V> {}"),
+            vec![
+                Class, Ident, Lt, Ident, Comma, Ident, Gt, LeftBrace, RightBrace
+            ]
+        );
+    }
+
+    #[test]
+    fn test_member_signature_tokens() {
+        use Token::*;
+        assert_eq!(
+            lex_tokens("construct new(x, y) {}"),
+            vec![
+                Construct, Ident, LeftParen, Ident, Comma, Ident, RightParen, LeftBrace, RightBrace
+            ]
+        );
+        assert_eq!(
+            lex_tokens("static make(): Dog {}"),
+            vec![
+                Static, Ident, LeftParen, RightParen, Colon, Ident, LeftBrace, RightBrace
+            ]
+        );
+        assert_eq!(
+            lex_tokens("name=(v) {}"),
+            vec![
+                Ident, Eq, LeftParen, Ident, RightParen, LeftBrace, RightBrace
+            ]
+        );
+        assert_eq!(
+            lex_tokens("[i] {}"),
+            vec![LeftBracket, Ident, RightBracket, LeftBrace, RightBrace]
+        );
+        assert_eq!(
+            lex_tokens("+(other) {}"),
+            vec![Plus, LeftParen, Ident, RightParen, LeftBrace, RightBrace]
+        );
+        assert_eq!(
+            lex_tokens("(x?: Entity)"),
+            vec![LeftParen, Ident, Question, Colon, Ident, RightParen]
+        );
+    }
+
+    #[test]
+    fn test_import_tokens() {
+        use Token::*;
+        assert_eq!(
+            lex_tokens(r#"import "std/io" for Reader, Writer as W"#),
+            vec![Import, StringLit, For, Ident, Comma, Ident, As, Ident]
+        );
+        assert_eq!(
+            lex_tokens(r#"import "geometry" as geo"#),
+            vec![Import, StringLit, As, Ident]
+        );
+    }
+
+    #[test]
+    fn test_control_flow_tokens() {
+        use Token::*;
+        assert_eq!(
+            lex_tokens("if (a) { b } else { c }"),
+            vec![
+                If, LeftParen, Ident, RightParen, LeftBrace, Ident, RightBrace, Else, LeftBrace,
+                Ident, RightBrace
+            ]
+        );
+        assert_eq!(
+            lex_tokens("for (x in xs) { continue }"),
+            vec![
+                For, LeftParen, Ident, In, Ident, RightParen, LeftBrace, Continue, RightBrace
+            ]
+        );
+        assert_eq!(
+            lex_tokens("while (true) { break }"),
+            vec![
+                While, LeftParen, True, RightParen, LeftBrace, Break, RightBrace
+            ]
+        );
+        assert_eq!(lex_tokens("return null"), vec![Return, Null]);
+    }
+
+    #[test]
+    fn test_closure_and_conditional_tokens() {
+        use Token::*;
+        assert_eq!(
+            lex_tokens("list.map {|x| x * 2}"),
+            vec![
+                Ident, Dot, Ident, LeftBrace, Pipe, Ident, Pipe, Ident, Star, Number, RightBrace
+            ]
+        );
+        assert_eq!(
+            lex_tokens("a ? b : c"),
+            vec![Ident, Question, Ident, Colon, Ident]
+        );
+        assert_eq!(lex_tokens("x is Num"), vec![Ident, Is, Ident]);
+        assert_eq!(
+            lex_tokens("super.new(1)"),
+            vec![Super, Dot, Ident, LeftParen, Number, RightParen]
+        );
+    }
+
+    #[test]
+    fn test_variable_declaration_tokens() {
+        use Token::*;
+        assert_eq!(
+            lex_tokens("var x: Num = 1"),
+            vec![Var, Ident, Colon, Ident, Eq, Number]
+        );
+        assert_eq!(
+            lex_tokens("this._x = _x"),
+            vec![This, Dot, Field, Eq, Field]
+        );
+    }
+
+    // ---- Strings ----
+
+    #[test]
+    fn test_percent_without_paren_is_literal() {
+        let (lexemes, _, errors) = lex(r#""100% sure %d %""#);
+        assert!(errors.is_empty());
+        assert_eq!(lexemes.len(), 1);
+        assert_eq!(lexemes[0].token, Token::StringLit);
+        assert_eq!(lexemes[0].text, "100% sure %d %");
+    }
+
+    #[test]
+    fn test_escaped_percent_does_not_interpolate() {
+        let (lexemes, _, errors) = lex(r#""\%(x)""#);
+        assert!(errors.is_empty());
+        assert_eq!(lexemes.len(), 1);
+        assert_eq!(lexemes[0].token, Token::StringLit);
+        assert_eq!(lexemes[0].text, "%(x)");
+    }
+
+    #[test]
+    fn test_string_with_unicode_content() {
+        let source = r#""say héllo 日本語 🎉""#;
+        let (lexemes, _, errors) = lex(source);
+        assert!(errors.is_empty());
+        assert_eq!(lexemes.len(), 1);
+        assert_eq!(lexemes[0].text, "say héllo 日本語 🎉");
+        assert_eq!(lexemes[0].span, 0..source.len());
+    }
+
+    #[test]
+    fn test_string_span_includes_quotes() {
+        let (lexemes, _, _) = lex(r#"x "ab" y"#);
+        let spans: Vec<_> = lexemes.iter().map(|l| l.span.clone()).collect();
+        assert_eq!(spans, vec![0..1, 2..6, 7..8]);
+    }
+
+    #[test]
+    fn test_string_may_contain_a_raw_newline() {
+        let (lexemes, _, errors) = lex("\"a\nb\"");
+        assert!(errors.is_empty());
+        assert_eq!(lexemes.len(), 1);
+        assert_eq!(lexemes[0].text, "a\nb");
+    }
+
+    #[test]
+    fn test_adjacent_strings() {
+        let (lexemes, _, errors) = lex(r#""a""b""#);
+        assert!(errors.is_empty());
+        let texts: Vec<_> = lexemes.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, vec!["a", "b"]);
+        assert!(lexemes.iter().all(|l| l.token == Token::StringLit));
+    }
+
+    #[test]
+    fn test_unknown_escape_is_reported_and_kept() {
+        let (lexemes, _, errors) = lex(r#""a\qb""#);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "unknown escape sequence '\\q'");
+        assert_eq!(lexemes[0].text, "aqb");
+    }
+
+    #[test]
+    fn test_backslash_at_end_of_input_is_an_error() {
+        let (_, _, errors) = lex("\"abc\\");
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("Unterminated escape"));
+    }
+
+    #[test]
+    fn test_unicode_escape_range() {
+        let (lexemes, _, errors) = lex(r#""\u{1F389} \u{10FFFF}""#);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(lexemes[0].text, "🎉 \u{10FFFF}");
+
+        for source in [
+            r#""\u{110000}""#,
+            r#""\u{D800}""#,
+            r#""\u{zz}""#,
+            r#""\u{}""#,
+        ] {
+            let (_, _, errors) = lex(source);
+            assert!(!errors.is_empty(), "{source} should be an error");
+        }
+    }
+
+    // ---- Interpolation ----
+
+    #[test]
+    fn test_interpolation_with_expression() {
+        use Token::*;
+        let (lexemes, _, errors) = lex(r#""sum: %(a + b)""#);
+        assert!(errors.is_empty());
+        let tokens: Vec<_> = lexemes.iter().map(|l| l.token.clone()).collect();
+        assert_eq!(
+            tokens,
+            vec![InterpolationStart, Ident, Plus, Ident, InterpolationEnd]
+        );
+        let texts: Vec<_> = lexemes.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, vec!["sum: ", "a", "+", "b", ""]);
+    }
+
+    #[test]
+    fn test_interpolation_with_call_parentheses() {
+        use Token::*;
+        let (lexemes, _, errors) = lex(r#""%(f(1, 2)) done""#);
+        assert!(errors.is_empty());
+        let tokens: Vec<_> = lexemes.iter().map(|l| l.token.clone()).collect();
+        assert_eq!(
+            tokens,
+            vec![
+                InterpolationStart,
+                Ident,
+                LeftParen,
+                Number,
+                Comma,
+                Number,
+                RightParen,
+                InterpolationEnd
+            ]
+        );
+        assert_eq!(lexemes.last().unwrap().text, " done");
+    }
+
+    #[test]
+    fn test_unterminated_interpolation_is_an_error() {
+        let (_, _, errors) = lex(r#""a %(b"#);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "unterminated string interpolation");
+    }
+
+    #[test]
+    fn test_interpolation_keeps_escapes_in_the_text_parts() {
+        let (lexemes, _, errors) = lex(r#""a\tb %(x) c\nd""#);
+        assert!(errors.is_empty());
+        assert_eq!(lexemes.first().unwrap().text, "a\tb ");
+        assert_eq!(lexemes.last().unwrap().text, " c\nd");
+    }
+
+    // ---- Comments and docs ----
+
+    #[test]
+    fn test_line_comment_keeps_the_newline_token() {
+        assert_eq!(
+            lex_tokens("a // note\nb"),
+            vec![Token::Ident, Token::Newline, Token::Ident]
+        );
+    }
+
+    #[test]
+    fn test_doc_comment_text_and_kind() {
+        let (_, docs, _) = lex("/// hello\n///tight\n//! about");
+        let text: Vec<_> = docs.iter().map(|d| d.docs.as_str()).collect();
+        assert_eq!(text, vec!["hello", "tight", "about"]);
+        assert!(matches!(docs[0].kind, DocKind::Declaration));
+        assert!(matches!(docs[1].kind, DocKind::Declaration));
+        assert!(matches!(docs[2].kind, DocKind::Module));
+    }
+
+    #[test]
+    fn test_doc_comment_span_excludes_the_newline() {
+        let (_, docs, _) = lex("/// a\nx");
+        assert_eq!(docs[0].span, 0..5);
+    }
+
+    #[test]
+    fn test_division_is_not_a_comment() {
+        assert_eq!(
+            lex_tokens("a / b /= c"),
+            vec![
+                Token::Ident,
+                Token::Slash,
+                Token::Ident,
+                Token::SlashEq,
+                Token::Ident
+            ]
+        );
+        let (_, docs, _) = lex("a / b");
+        assert!(docs.is_empty());
+    }
+
+    #[test]
+    fn test_block_comment_between_tokens() {
+        let (lexemes, docs, errors) = lex("a /* x */ b");
+        assert!(errors.is_empty());
+        assert_eq!(docs.len(), 1);
+        let tokens: Vec<_> = lexemes.iter().map(|l| l.token.clone()).collect();
+        assert_eq!(tokens, vec![Token::Ident, Token::Ident]);
+    }
+
+    #[test]
+    fn test_comment_markers_inside_strings_are_text() {
+        let (lexemes, docs, errors) = lex(r#""// not a comment /* nor this */""#);
+        assert!(errors.is_empty());
+        assert!(docs.is_empty());
+        assert_eq!(lexemes[0].text, "// not a comment /* nor this */");
+    }
+
+    // ---- Whitespace, newlines and spans ----
+
+    #[test]
+    fn test_crlf_line_endings() {
+        let (lexemes, _, errors) = lex("a\r\nb\r\n");
+        assert!(errors.is_empty());
+        let tokens: Vec<_> = lexemes.iter().map(|l| l.token.clone()).collect();
+        assert_eq!(
+            tokens,
+            vec![Token::Ident, Token::Newline, Token::Ident, Token::Newline]
+        );
+        assert_eq!(lexemes[1].span, 2..3);
+    }
+
+    #[test]
+    fn test_empty_and_blank_sources() {
+        assert!(lex_tokens("").is_empty());
+        assert!(lex_tokens("   \t  ").is_empty());
+        assert_eq!(lex_tokens("\n\n"), vec![Token::Newline, Token::Newline]);
+    }
+
+    #[test]
+    fn test_newline_spans() {
+        let (lexemes, _, _) = lex("a\nb");
+        let spans: Vec<_> = lexemes.iter().map(|l| l.span.clone()).collect();
+        assert_eq!(spans, vec![0..1, 1..2, 2..3]);
+    }
+
+    #[test]
+    fn test_multibyte_text_keeps_byte_spans() {
+        let source = "\"ab é\" x";
+        let (lexemes, _, _) = lex(source);
+        assert_eq!(lexemes[0].span, 0..7);
+        assert_eq!(lexemes[1].span, 8..9);
+        assert_eq!(&source[lexemes[1].span.clone()], "x");
+    }
+
+    const SAMPLE_PROGRAM: &str = "foreign class Map<K, V> {\n  static make(a, b): Map {\n    var x = a >= b ? 0x1F : 3.5e-2\n    x <<= 2\n    return x..9\n  }\n}\n";
+
+    #[test]
+    fn test_code_lexeme_text_matches_its_span() {
+        let (lexemes, _, errors) = lex(SAMPLE_PROGRAM);
+        assert!(errors.is_empty());
+        for lexeme in &lexemes {
+            assert_eq!(&SAMPLE_PROGRAM[lexeme.span.clone()], lexeme.text);
+        }
+    }
+
+    #[test]
+    fn test_code_spans_are_ordered_and_disjoint() {
+        let (lexemes, _, _) = lex(SAMPLE_PROGRAM);
+        for pair in lexemes.windows(2) {
+            assert!(
+                pair[0].span.end <= pair[1].span.start,
+                "{:?} overlaps {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[test]
+    fn test_lexing_every_prefix_of_code_does_not_panic() {
+        let source = format!(
+            "{SAMPLE_PROGRAM}#link(c)\nimport \"std/io\" for Reader as R\nlist.map {{|x| x * 2}}\n"
+        );
+        for end in 0..=source.len() {
+            let _ = lex(&source[..end]);
+        }
+    }
+
+    #[test]
+    fn test_lexing_every_prefix_of_strings_does_not_panic() {
+        let source = r#"var s = "a\n\x41\u{1F389} %(b + "c %(d)") e" + """raw""""#;
+        for end in 0..=source.len() {
+            let _ = lex(&source[..end]);
+        }
+    }
+
+    #[test]
+    fn test_lexing_every_ascii_character_alone_does_not_panic() {
+        for byte in 0u8..128 {
+            let source = (byte as char).to_string();
+            let _ = lex(&source);
+        }
     }
 }
