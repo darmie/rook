@@ -50,7 +50,7 @@ pub enum MethodOps {
     Gt,
     LtEq,
     GtEq,
-    EqEq, // ==
+    EqEq,   // ==
     BangEq, // !=
     BitAnd,
     BitOr,
@@ -214,8 +214,8 @@ pub struct ClassDecl {
     pub parent: Option<Spanned<SymbolId>>, // super class
     pub is_foreign: bool,
     pub methods: Vec<Spanned<Method>>,
-    pub type_args: Vec<Spanned<SymbolId>>, // List<T>
-    pub attributes: Vec<Spanned<Attribute>>,        // Metadata annotations: `#link(c)` or `#hidden = true`
+    pub type_args: Vec<Spanned<SymbolId>>,   // List<T>
+    pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
 }
 
 #[derive(Debug, Clone, PartialEq)]
