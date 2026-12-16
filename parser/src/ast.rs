@@ -1,0 +1,1584 @@
+use logos::Span;
+use rook_common::{Spanned, SymbolId};
+
+pub type Module = Vec<Spanned<Stmt>>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UnaryOp {
+    Neg,  // -
+    Not,  // !
+    BNot, // ~
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Lt,
+    Gt,
+    LtEq,
+    GtEq,
+    Eq,
+    NotEq,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LogicalOp {
+    Or,  // ||
+    And, // &&
+}
+
+/// Method operators are ops declared as methods,
+/// for operator-overloading on user-defined types and classes
+#[derive(Debug, Clone, PartialEq)]
+pub enum MethodOps {
+    // Infix
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Lt,
+    Gt,
+    LtEq,
+    GtEq,
+    EqEq, // ==
+    BangEq, // !=
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    DotDot,
+    TripleDot,
+
+    // Prefix
+    Neg,
+    Bang,
+    Tilde,
+}
+
+/// Expressions
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    // Number literals
+    Num(f64),
+    Int(i32),
+    Int8(i8),
+    Int16(i16),
+    Int64(i64),
+    UInt(u32),
+    UInt8(u8),
+    UInt16(u16),
+    UInt64(u64),
+    Float(f32),
+
+    Str(String),
+    /// String interpolation
+    /// e.g. `"hello %(name)!"` → `[Str("hello "), Ident("name"), Str("!")]`
+    Interpolation(Vec<Spanned<Expr>>),
+
+    /// `true` or `false`.
+    Bool(bool),
+
+    /// `null`
+    Null,
+
+    /// `this`
+    This,
+
+    /// Variable or class name reference
+    Ident(SymbolId),
+
+    /// Instance field
+    Field(SymbolId),
+
+    /// Static field
+    StaticField(SymbolId),
+
+    // Ops
+    UnaryOp {
+        op: UnaryOp,
+        operand: Box<Spanned<Expr>>,
+    },
+
+    BinaryOp {
+        op: BinaryOp,
+        left: Box<Spanned<Expr>>,
+        right: Box<Spanned<Expr>>,
+    },
+
+    LogicalOp {
+        op: LogicalOp,
+        left: Box<Spanned<Expr>>,
+        right: Box<Spanned<Expr>>,
+    },
+
+    /// Type check: `x is Type`
+    Is {
+        value: Box<Spanned<Expr>>,
+        type_name: Box<Spanned<Expr>>,
+    },
+    /// x = y
+    Assign {
+        target: Box<Spanned<Expr>>,
+        value: Box<Spanned<Expr>>,
+    },
+
+    /// x += y
+    CompoundAssign {
+        op: BinaryOp,
+        target: Box<Spanned<Expr>>,
+        value: Box<Spanned<Expr>>,
+    },
+
+    /// Method calls: `receiver.method(args)`
+    /// Free standing calls: `myFunc(args)`
+    Call {
+        receiver: Option<Box<Spanned<Expr>>>,
+        method: Spanned<SymbolId>, // symbolID of the method
+        args: Vec<Spanned<Expr>>,
+        block_args: Option<Box<Spanned<Expr>>>, // e.g `list.where {|x| x > 5}`
+        has_parens: bool, // whether or not the call is made with parens: `foo.bar()` vs `foo.bar`
+    },
+    /// Super calls: `super.method(args)` or `super(args)``
+    SuperCall {
+        method: Spanned<SymbolId>, // symbolID of the method
+        args: Vec<Spanned<Expr>>,
+        has_parens: bool, // whether or not the call is made with parens: `super.bar()` vs `super.bar`
+    },
+
+    /// Subscript getter: `receiver[args]`
+    Subscript {
+        receiver: Box<Spanned<Expr>>,
+        index_args: Vec<Spanned<Expr>>,
+    },
+    /// Subscript setter: `receiver[args] = value`
+    SubscriptSet {
+        receiver: Box<Spanned<Expr>>,
+        index_args: Vec<Spanned<Expr>>,
+        value: Box<Spanned<Expr>>,
+    },
+    /// Field setter: `receiver.field = value` or `_field = value`
+    FieldSet {
+        receiver: Option<Spanned<SymbolId>>,
+        field: Spanned<SymbolId>,
+        value: Box<Spanned<Expr>>,
+    },
+
+    /// Ternary condition: `condition ? then_expr : else_expr`
+    Conditional {
+        condition: Box<Spanned<Expr>>,
+        then_expr: Box<Spanned<Expr>>,
+        else_expr: Box<Spanned<Expr>>,
+    },
+    /// List literal: `[a, b, c]`
+    ListLiteral(Vec<Spanned<Expr>>),
+
+    /// Map literal: `{x: a, y: b}`
+    MapLiteral(Vec<(Spanned<Expr>, Spanned<Expr>)>),
+
+    /// Range: `from..to` (inclusive) or `from...to` (exclusive)
+    Range {
+        from: Box<Spanned<Expr>>,
+        to: Box<Spanned<Expr>>,
+        inclusive: bool,
+    },
+
+    /// Closure / Block argument: `{ |params| body }`
+    Closure {
+        params: Vec<Spanned<SymbolId>>,
+        body: Box<Spanned<Stmt>>,
+    },
+
+    /// Move: An owning closure
+    Move {
+        params: Vec<Spanned<SymbolId>>,
+        body: Box<Spanned<Stmt>>,
+    },
+    /// Unsafe block: `unsafe { p.read() }`
+    Unsafe(Box<Spanned<Stmt>>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassDecl {
+    pub name: Spanned<SymbolId>,           // type names are interned
+    pub parent: Option<Spanned<SymbolId>>, // super class
+    pub is_foreign: bool,
+    pub methods: Vec<Spanned<Method>>,
+    pub type_args: Vec<Spanned<SymbolId>>, // List<T>
+    pub attributes: Vec<Spanned<Attribute>>,        // Metadata annotations: `#link(c)` or `#hidden = true`
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Method {
+    pub name: Spanned<SymbolId>, // names are interned
+    pub signature: MethodSig,
+    pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
+    pub body: Option<Spanned<Stmt>>,
+    pub is_public: bool,
+    pub is_static: bool,
+    pub is_foreign: bool,
+    pub is_unsafe: bool,
+    pub volatile: bool,
+    pub type_args: Vec<Spanned<SymbolId>>, // `System.run<Entity>()`
+    pub mutable: bool,                     // `mut append(b: UInt8) { _bytes.add(b) }`
+    pub take: bool,                        // `take finish(): List<UInt8> { _bytes }`
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MethodSig {
+    /// Regular method: `name(params)`
+    Named {
+        name: SymbolId,
+        params: Vec<Spanned<Parameter>>,
+    },
+    /// bare `name`: no parens
+    Getter(SymbolId),
+
+    /// `name=(parameter)`
+    Setter {
+        name: SymbolId,
+        param: Spanned<Parameter>,
+    },
+
+    /// `[params]` — subscript getter.
+    Subscript(Vec<Spanned<Parameter>>),
+
+    /// `[params]=(value)` — subscript setter.
+    SubscriptSetter {
+        params: Vec<Spanned<Parameter>>,
+        value: Spanned<SymbolId>,
+    },
+
+    /// Operator overload: `+(other)`, `-`, `!`, etc.
+    Operator {
+        op: MethodOps,
+        params: Vec<Spanned<Parameter>>,
+    },
+    /// Constructor: `construct name(params)`
+    Construct {
+        name: SymbolId,
+        params: Vec<Spanned<Parameter>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parameter {
+    pub name: Spanned<SymbolId>,               // names are interned
+    pub param_type: Option<Spanned<SymbolId>>, // `(x: Entity)`
+    pub mutable: bool,
+    pub optional: bool, //  `(x?: Entity)`
+}
+
+/// Attributes are metadata annotations that the compiler could use: `#link(c)` or `#hidden = true`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attribute {
+    pub name: Spanned<SymbolId>,
+    pub body: AttributeBody,
+    pub is_runtime: bool, // flag to check if it's a runtime attribute or compile-time metadata
+    pub span: Span,       // full span including the `#`` / `#!` for debugging purpose
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AttributeBody {
+    /// `#flag` — presence-only.
+    Flag,
+    /// `#key = 42` / `#key = "literal"`.
+    Value(Spanned<AttributeLiteral>),
+    /// `#doc(brief = "sum", example = 1)` — nested `key = value` pairs.
+    Group(Vec<(Spanned<SymbolId>, Spanned<AttributeLiteral>)>),
+}
+
+/// Literal payloads permitted inside an attribute.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AttributeLiteral {
+    Num(f64),
+    Str(String),
+    Bool(bool),
+    Null,
+    /// Bare identifier, e.g. `#platform = macOS`. Stored as a symbol so
+    /// downstream consumers can treat it identifier-ish.
+    Ident(SymbolId),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportName {
+    pub name: Spanned<SymbolId>,
+    pub alias: Option<Spanned<SymbolId>>,
+}
+
+/// Statements
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    Expr(Expr),
+
+    /// Block statement: `{ stmts }`
+    Block(Vec<Spanned<Stmt>>),
+
+    /// `var name = initializer` - mutable
+    /// `let name = initializer` - immutable
+    Var {
+        name: Spanned<SymbolId>,
+        initializer: Option<Spanned<Expr>>,
+        attributes: Vec<Spanned<Attribute>>,
+        mutable: bool,
+        is_public: bool, // module-level visibility. immutables can't be exported.
+    },
+
+    /// Class declaration
+    Class(ClassDecl),
+
+    /// Import declaration:
+    ///
+    /// `import "geometry" for Point, distance as dist`
+    ///
+    /// `import "geometry" as geo`
+    ///
+    /// `import "std/io"`
+    Import {
+        module: Spanned<String>,
+        module_alias: Option<Spanned<SymbolId>>,
+        names: Vec<ImportName>,
+    },
+
+    /// If condition: `if (condition) { then_branch } else { else_branch }`
+    If {
+        condition: Spanned<Expr>,
+        then_branch: Box<Spanned<Stmt>>,
+        else_branch: Option<Box<Spanned<Stmt>>>,
+    },
+
+    /// While branch:  `while (condition) body`
+    While {
+        condition: Spanned<Expr>,
+        body: Box<Spanned<Stmt>>,
+    },
+    /// For branch: `for (x in y) body`
+    For {
+        variable: Spanned<SymbolId>,
+        iterator: Spanned<Expr>,
+        body: Box<Spanned<Stmt>>,
+    },
+
+    Break,
+    Continue,
+    Return(Option<Spanned<Expr>>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Debug;
+
+    fn sym(n: u32) -> SymbolId {
+        SymbolId::from_raw(n)
+    }
+
+    fn at<T>(value: T, start: usize, end: usize) -> Spanned<T> {
+        (value, start..end)
+    }
+
+    fn sp<T>(value: T) -> Spanned<T> {
+        at(value, 0, 1)
+    }
+
+    fn bx(expr: Expr) -> Box<Spanned<Expr>> {
+        Box::new(sp(expr))
+    }
+
+    fn ident(n: u32) -> Spanned<Expr> {
+        sp(Expr::Ident(sym(n)))
+    }
+
+    fn brk() -> Box<Spanned<Stmt>> {
+        Box::new(sp(Stmt::Break))
+    }
+
+    fn param(n: u32) -> Spanned<Parameter> {
+        sp(Parameter {
+            name: sp(sym(n)),
+            param_type: None,
+            mutable: false,
+            optional: false,
+        })
+    }
+
+    fn flag(n: u32) -> Attribute {
+        Attribute {
+            name: sp(sym(n)),
+            body: AttributeBody::Flag,
+            is_runtime: false,
+            span: 0..1,
+        }
+    }
+
+    fn method(n: u32) -> Method {
+        Method {
+            name: sp(sym(n)),
+            signature: MethodSig::Named {
+                name: sym(n),
+                params: vec![],
+            },
+            attributes: vec![],
+            body: None,
+            is_public: false,
+            is_static: false,
+            is_foreign: false,
+            is_unsafe: false,
+            volatile: false,
+            type_args: vec![],
+            mutable: false,
+            take: false,
+        }
+    }
+
+    fn class(n: u32) -> ClassDecl {
+        ClassDecl {
+            name: sp(sym(n)),
+            parent: None,
+            is_foreign: false,
+            methods: vec![],
+            type_args: vec![],
+            attributes: vec![],
+        }
+    }
+
+    fn var(n: u32) -> Stmt {
+        Stmt::Var {
+            name: sp(sym(n)),
+            initializer: None,
+            attributes: vec![],
+            mutable: true,
+            is_public: false,
+        }
+    }
+
+    /// Every item equals itself and differs from every other item.
+    fn assert_all_distinct<T: PartialEq + Debug>(items: &[T]) {
+        for (i, a) in items.iter().enumerate() {
+            for (j, b) in items.iter().enumerate() {
+                if i == j {
+                    assert_eq!(a, b);
+                } else {
+                    assert_ne!(a, b, "items {i} and {j} compare equal");
+                }
+            }
+        }
+    }
+
+    fn assert_clone_equal<T: Clone + PartialEq + Debug>(items: &[T]) {
+        for item in items {
+            assert_eq!(item, &item.clone());
+        }
+    }
+
+    // One value per variant. The index functions below have no wildcard arm,
+    // so adding a variant fails to compile until it is listed here and in
+    // the index function.
+
+    fn every_expr() -> Vec<Expr> {
+        vec![
+            Expr::Num(1.5),
+            Expr::Int(1),
+            Expr::Int8(1),
+            Expr::Int16(1),
+            Expr::Int64(1),
+            Expr::UInt(1),
+            Expr::UInt8(1),
+            Expr::UInt16(1),
+            Expr::UInt64(1),
+            Expr::Float(1.5),
+            Expr::Str("a".into()),
+            Expr::Interpolation(vec![sp(Expr::Str("a".into()))]),
+            Expr::Bool(true),
+            Expr::Null,
+            Expr::This,
+            Expr::Ident(sym(1)),
+            Expr::Field(sym(1)),
+            Expr::StaticField(sym(1)),
+            Expr::UnaryOp {
+                op: UnaryOp::Neg,
+                operand: bx(Expr::Int(1)),
+            },
+            Expr::BinaryOp {
+                op: BinaryOp::Add,
+                left: bx(Expr::Int(1)),
+                right: bx(Expr::Int(2)),
+            },
+            Expr::LogicalOp {
+                op: LogicalOp::And,
+                left: bx(Expr::Bool(true)),
+                right: bx(Expr::Bool(false)),
+            },
+            Expr::Is {
+                value: bx(Expr::Ident(sym(1))),
+                type_name: bx(Expr::Ident(sym(2))),
+            },
+            Expr::Assign {
+                target: bx(Expr::Ident(sym(1))),
+                value: bx(Expr::Int(1)),
+            },
+            Expr::CompoundAssign {
+                op: BinaryOp::Add,
+                target: bx(Expr::Ident(sym(1))),
+                value: bx(Expr::Int(1)),
+            },
+            Expr::Call {
+                receiver: None,
+                method: sp(sym(1)),
+                args: vec![],
+                block_args: None,
+                has_parens: true,
+            },
+            Expr::SuperCall {
+                method: sp(sym(1)),
+                args: vec![],
+                has_parens: true,
+            },
+            Expr::Subscript {
+                receiver: bx(Expr::Ident(sym(1))),
+                index_args: vec![sp(Expr::Int(0))],
+            },
+            Expr::SubscriptSet {
+                receiver: bx(Expr::Ident(sym(1))),
+                index_args: vec![sp(Expr::Int(0))],
+                value: bx(Expr::Int(1)),
+            },
+            Expr::FieldSet {
+                receiver: None,
+                field: sp(sym(1)),
+                value: bx(Expr::Int(1)),
+            },
+            Expr::Conditional {
+                condition: bx(Expr::Bool(true)),
+                then_expr: bx(Expr::Int(1)),
+                else_expr: bx(Expr::Int(2)),
+            },
+            Expr::ListLiteral(vec![sp(Expr::Int(1))]),
+            Expr::MapLiteral(vec![(sp(Expr::Str("k".into())), sp(Expr::Int(1)))]),
+            Expr::Range {
+                from: bx(Expr::Int(1)),
+                to: bx(Expr::Int(2)),
+                inclusive: true,
+            },
+            Expr::Closure {
+                params: vec![sp(sym(1))],
+                body: brk(),
+            },
+            Expr::Move {
+                params: vec![sp(sym(1))],
+                body: brk(),
+            },
+            Expr::Unsafe(brk()),
+        ]
+    }
+
+    fn expr_index(e: &Expr) -> usize {
+        match e {
+            Expr::Num(_) => 0,
+            Expr::Int(_) => 1,
+            Expr::Int8(_) => 2,
+            Expr::Int16(_) => 3,
+            Expr::Int64(_) => 4,
+            Expr::UInt(_) => 5,
+            Expr::UInt8(_) => 6,
+            Expr::UInt16(_) => 7,
+            Expr::UInt64(_) => 8,
+            Expr::Float(_) => 9,
+            Expr::Str(_) => 10,
+            Expr::Interpolation(_) => 11,
+            Expr::Bool(_) => 12,
+            Expr::Null => 13,
+            Expr::This => 14,
+            Expr::Ident(_) => 15,
+            Expr::Field(_) => 16,
+            Expr::StaticField(_) => 17,
+            Expr::UnaryOp { .. } => 18,
+            Expr::BinaryOp { .. } => 19,
+            Expr::LogicalOp { .. } => 20,
+            Expr::Is { .. } => 21,
+            Expr::Assign { .. } => 22,
+            Expr::CompoundAssign { .. } => 23,
+            Expr::Call { .. } => 24,
+            Expr::SuperCall { .. } => 25,
+            Expr::Subscript { .. } => 26,
+            Expr::SubscriptSet { .. } => 27,
+            Expr::FieldSet { .. } => 28,
+            Expr::Conditional { .. } => 29,
+            Expr::ListLiteral(_) => 30,
+            Expr::MapLiteral(_) => 31,
+            Expr::Range { .. } => 32,
+            Expr::Closure { .. } => 33,
+            Expr::Move { .. } => 34,
+            Expr::Unsafe(_) => 35,
+        }
+    }
+
+    fn every_stmt() -> Vec<Stmt> {
+        vec![
+            Stmt::Expr(Expr::Null),
+            Stmt::Block(vec![]),
+            var(1),
+            Stmt::Class(class(1)),
+            Stmt::Import {
+                module: sp("m".into()),
+                module_alias: None,
+                names: vec![],
+            },
+            Stmt::If {
+                condition: sp(Expr::Bool(true)),
+                then_branch: brk(),
+                else_branch: None,
+            },
+            Stmt::While {
+                condition: sp(Expr::Bool(true)),
+                body: brk(),
+            },
+            Stmt::For {
+                variable: sp(sym(1)),
+                iterator: ident(2),
+                body: brk(),
+            },
+            Stmt::Break,
+            Stmt::Continue,
+            Stmt::Return(None),
+        ]
+    }
+
+    fn stmt_index(s: &Stmt) -> usize {
+        match s {
+            Stmt::Expr(_) => 0,
+            Stmt::Block(_) => 1,
+            Stmt::Var { .. } => 2,
+            Stmt::Class(_) => 3,
+            Stmt::Import { .. } => 4,
+            Stmt::If { .. } => 5,
+            Stmt::While { .. } => 6,
+            Stmt::For { .. } => 7,
+            Stmt::Break => 8,
+            Stmt::Continue => 9,
+            Stmt::Return(_) => 10,
+        }
+    }
+
+    fn every_sig() -> Vec<MethodSig> {
+        vec![
+            MethodSig::Named {
+                name: sym(1),
+                params: vec![],
+            },
+            MethodSig::Getter(sym(1)),
+            MethodSig::Setter {
+                name: sym(1),
+                param: param(2),
+            },
+            MethodSig::Subscript(vec![param(1)]),
+            MethodSig::SubscriptSetter {
+                params: vec![param(1)],
+                value: sp(sym(2)),
+            },
+            MethodSig::Operator {
+                op: MethodOps::Plus,
+                params: vec![param(1)],
+            },
+            MethodSig::Construct {
+                name: sym(1),
+                params: vec![],
+            },
+        ]
+    }
+
+    fn sig_index(m: &MethodSig) -> usize {
+        match m {
+            MethodSig::Named { .. } => 0,
+            MethodSig::Getter(_) => 1,
+            MethodSig::Setter { .. } => 2,
+            MethodSig::Subscript(_) => 3,
+            MethodSig::SubscriptSetter { .. } => 4,
+            MethodSig::Operator { .. } => 5,
+            MethodSig::Construct { .. } => 6,
+        }
+    }
+
+    fn every_method_op() -> Vec<MethodOps> {
+        vec![
+            MethodOps::Plus,
+            MethodOps::Minus,
+            MethodOps::Star,
+            MethodOps::Slash,
+            MethodOps::Percent,
+            MethodOps::Lt,
+            MethodOps::Gt,
+            MethodOps::LtEq,
+            MethodOps::GtEq,
+            MethodOps::EqEq,
+            MethodOps::BangEq,
+            MethodOps::BitAnd,
+            MethodOps::BitOr,
+            MethodOps::BitXor,
+            MethodOps::Shl,
+            MethodOps::Shr,
+            MethodOps::DotDot,
+            MethodOps::TripleDot,
+            MethodOps::Neg,
+            MethodOps::Bang,
+            MethodOps::Tilde,
+        ]
+    }
+
+    fn method_op_index(op: &MethodOps) -> usize {
+        match op {
+            MethodOps::Plus => 0,
+            MethodOps::Minus => 1,
+            MethodOps::Star => 2,
+            MethodOps::Slash => 3,
+            MethodOps::Percent => 4,
+            MethodOps::Lt => 5,
+            MethodOps::Gt => 6,
+            MethodOps::LtEq => 7,
+            MethodOps::GtEq => 8,
+            MethodOps::EqEq => 9,
+            MethodOps::BangEq => 10,
+            MethodOps::BitAnd => 11,
+            MethodOps::BitOr => 12,
+            MethodOps::BitXor => 13,
+            MethodOps::Shl => 14,
+            MethodOps::Shr => 15,
+            MethodOps::DotDot => 16,
+            MethodOps::TripleDot => 17,
+            MethodOps::Neg => 18,
+            MethodOps::Bang => 19,
+            MethodOps::Tilde => 20,
+        }
+    }
+
+    fn every_binary_op() -> Vec<BinaryOp> {
+        vec![
+            BinaryOp::Add,
+            BinaryOp::Sub,
+            BinaryOp::Mul,
+            BinaryOp::Div,
+            BinaryOp::Mod,
+            BinaryOp::Lt,
+            BinaryOp::Gt,
+            BinaryOp::LtEq,
+            BinaryOp::GtEq,
+            BinaryOp::Eq,
+            BinaryOp::NotEq,
+            BinaryOp::BitAnd,
+            BinaryOp::BitOr,
+            BinaryOp::BitXor,
+            BinaryOp::Shl,
+            BinaryOp::Shr,
+        ]
+    }
+
+    fn binary_op_count(op: &BinaryOp) -> usize {
+        match op {
+            BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Mod
+            | BinaryOp::Lt
+            | BinaryOp::Gt
+            | BinaryOp::LtEq
+            | BinaryOp::GtEq
+            | BinaryOp::Eq
+            | BinaryOp::NotEq
+            | BinaryOp::BitAnd
+            | BinaryOp::BitOr
+            | BinaryOp::BitXor
+            | BinaryOp::Shl
+            | BinaryOp::Shr => 1,
+        }
+    }
+
+    // Variant coverage.
+
+    #[test]
+    fn every_expr_variant_is_listed_once_in_order() {
+        let indexes: Vec<usize> = every_expr().iter().map(expr_index).collect();
+        assert_eq!(indexes, (0..indexes.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn every_stmt_variant_is_listed_once_in_order() {
+        let indexes: Vec<usize> = every_stmt().iter().map(stmt_index).collect();
+        assert_eq!(indexes, (0..indexes.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn every_method_sig_variant_is_listed_once_in_order() {
+        let indexes: Vec<usize> = every_sig().iter().map(sig_index).collect();
+        assert_eq!(indexes, (0..indexes.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn every_method_op_is_listed_once_in_order() {
+        let indexes: Vec<usize> = every_method_op().iter().map(method_op_index).collect();
+        assert_eq!(indexes, (0..indexes.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn every_binary_op_is_listed() {
+        let ops = every_binary_op();
+        assert_eq!(ops.iter().map(binary_op_count).sum::<usize>(), ops.len());
+    }
+
+    #[test]
+    fn variants_are_pairwise_distinct() {
+        assert_all_distinct(&every_expr());
+        assert_all_distinct(&every_stmt());
+        assert_all_distinct(&every_sig());
+        assert_all_distinct(&every_method_op());
+        assert_all_distinct(&every_binary_op());
+        assert_all_distinct(&[UnaryOp::Neg, UnaryOp::Not, UnaryOp::BNot]);
+        assert_all_distinct(&[LogicalOp::Or, LogicalOp::And]);
+    }
+
+    #[test]
+    fn variants_clone_to_equal_values() {
+        assert_clone_equal(&every_expr());
+        assert_clone_equal(&every_stmt());
+        assert_clone_equal(&every_sig());
+    }
+
+    // Literals.
+
+    #[test]
+    fn integer_literals_of_different_width_are_distinct() {
+        assert_all_distinct(&[
+            Expr::Int(7),
+            Expr::Int8(7),
+            Expr::Int16(7),
+            Expr::Int64(7),
+            Expr::UInt(7),
+            Expr::UInt8(7),
+            Expr::UInt16(7),
+            Expr::UInt64(7),
+            Expr::Num(7.0),
+            Expr::Float(7.0),
+        ]);
+    }
+
+    #[test]
+    fn integer_literals_hold_their_type_limits() {
+        let limits = [
+            Expr::Int(i32::MIN),
+            Expr::Int(i32::MAX),
+            Expr::Int8(i8::MIN),
+            Expr::Int8(i8::MAX),
+            Expr::Int16(i16::MIN),
+            Expr::Int16(i16::MAX),
+            Expr::Int64(i64::MIN),
+            Expr::Int64(i64::MAX),
+            Expr::UInt(u32::MAX),
+            Expr::UInt8(u8::MAX),
+            Expr::UInt16(u16::MAX),
+            Expr::UInt64(u64::MAX),
+        ];
+        assert_all_distinct(&limits);
+        assert_clone_equal(&limits);
+    }
+
+    #[test]
+    fn float_equality_follows_ieee() {
+        assert_ne!(Expr::Num(f64::NAN), Expr::Num(f64::NAN));
+        assert_ne!(Expr::Float(f32::NAN), Expr::Float(f32::NAN));
+        assert_eq!(Expr::Num(0.0), Expr::Num(-0.0));
+        assert_eq!(Expr::Num(f64::INFINITY), Expr::Num(f64::INFINITY));
+        assert_ne!(Expr::Num(f64::INFINITY), Expr::Num(f64::NEG_INFINITY));
+    }
+
+    #[test]
+    fn a_cloned_nan_expression_is_not_equal_to_its_source() {
+        let expr = Expr::UnaryOp {
+            op: UnaryOp::Neg,
+            operand: bx(Expr::Num(f64::NAN)),
+        };
+        assert_ne!(expr, expr.clone());
+    }
+
+    #[test]
+    fn string_literals_compare_by_content() {
+        assert_eq!(Expr::Str(String::new()), Expr::Str(String::new()));
+        assert_ne!(Expr::Str(String::new()), Expr::Str(" ".into()));
+        assert_eq!(
+            Expr::Str("h\u{e9}llo".into()),
+            Expr::Str("h\u{e9}llo".into())
+        );
+        assert_ne!(Expr::Str("e\u{301}".into()), Expr::Str("\u{e9}".into()));
+        assert_ne!(Expr::Str("a".into()), Expr::Str("A".into()));
+    }
+
+    #[test]
+    fn interpolation_order_and_length_matter() {
+        let a = Expr::Interpolation(vec![sp(Expr::Str("hi ".into())), ident(1)]);
+        let swapped = Expr::Interpolation(vec![ident(1), sp(Expr::Str("hi ".into()))]);
+        let longer = Expr::Interpolation(vec![
+            sp(Expr::Str("hi ".into())),
+            ident(1),
+            sp(Expr::Str("!".into())),
+        ]);
+        assert_all_distinct(&[a, swapped, longer, Expr::Interpolation(vec![])]);
+    }
+
+    #[test]
+    fn identifier_kinds_with_the_same_symbol_are_distinct() {
+        assert_all_distinct(&[
+            Expr::Ident(sym(3)),
+            Expr::Field(sym(3)),
+            Expr::StaticField(sym(3)),
+            Expr::Ident(sym(4)),
+        ]);
+    }
+
+    // Operators.
+
+    #[test]
+    fn binary_operand_order_matters() {
+        let make = |l, r| Expr::BinaryOp {
+            op: BinaryOp::Sub,
+            left: bx(Expr::Int(l)),
+            right: bx(Expr::Int(r)),
+        };
+        assert_eq!(make(1, 2), make(1, 2));
+        assert_ne!(make(1, 2), make(2, 1));
+    }
+
+    #[test]
+    fn binary_operator_changes_equality() {
+        let make = |op| Expr::BinaryOp {
+            op,
+            left: bx(Expr::Int(1)),
+            right: bx(Expr::Int(2)),
+        };
+        let all: Vec<Expr> = every_binary_op().into_iter().map(make).collect();
+        assert_all_distinct(&all);
+    }
+
+    #[test]
+    fn compound_assign_differs_from_assign_and_binary() {
+        let target = || bx(Expr::Ident(sym(1)));
+        let value = || bx(Expr::Int(1));
+        let plain = Expr::Assign {
+            target: target(),
+            value: value(),
+        };
+        let compound = Expr::CompoundAssign {
+            op: BinaryOp::Add,
+            target: target(),
+            value: value(),
+        };
+        let other_op = Expr::CompoundAssign {
+            op: BinaryOp::Sub,
+            target: target(),
+            value: value(),
+        };
+        assert_all_distinct(&[plain, compound, other_op]);
+    }
+
+    #[test]
+    fn logical_and_binary_operators_do_not_mix() {
+        let logical = Expr::LogicalOp {
+            op: LogicalOp::And,
+            left: bx(Expr::Int(1)),
+            right: bx(Expr::Int(2)),
+        };
+        let binary = Expr::BinaryOp {
+            op: BinaryOp::BitAnd,
+            left: bx(Expr::Int(1)),
+            right: bx(Expr::Int(2)),
+        };
+        assert_ne!(logical, binary);
+    }
+
+    // Calls, subscripts and fields.
+
+    fn call(receiver: Option<Box<Spanned<Expr>>>, has_parens: bool, block: bool) -> Expr {
+        Expr::Call {
+            receiver,
+            method: sp(sym(1)),
+            args: vec![],
+            block_args: block.then(|| {
+                bx(Expr::Closure {
+                    params: vec![],
+                    body: brk(),
+                })
+            }),
+            has_parens,
+        }
+    }
+
+    #[test]
+    fn call_distinguishes_receiver_parens_and_block() {
+        assert_all_distinct(&[
+            call(None, true, false),
+            call(None, false, false),
+            call(None, true, true),
+            call(Some(bx(Expr::This)), true, false),
+            call(Some(bx(Expr::Null)), true, false),
+        ]);
+    }
+
+    #[test]
+    fn call_arguments_compare_in_order() {
+        let make = |args: Vec<Spanned<Expr>>| Expr::Call {
+            receiver: None,
+            method: sp(sym(1)),
+            args,
+            block_args: None,
+            has_parens: true,
+        };
+        let ab = make(vec![ident(1), ident(2)]);
+        assert_eq!(ab, make(vec![ident(1), ident(2)]));
+        assert_ne!(ab, make(vec![ident(2), ident(1)]));
+        assert_ne!(ab, make(vec![ident(1)]));
+        assert_ne!(make(vec![]), ab);
+    }
+
+    #[test]
+    fn super_call_parens_matter() {
+        let make = |has_parens| Expr::SuperCall {
+            method: sp(sym(1)),
+            args: vec![],
+            has_parens,
+        };
+        assert_ne!(make(true), make(false));
+    }
+
+    #[test]
+    fn subscript_get_set_and_arity_are_distinct() {
+        let get = |n: usize| Expr::Subscript {
+            receiver: bx(Expr::Ident(sym(1))),
+            index_args: (0..n).map(|i| sp(Expr::Int(i as i32))).collect(),
+        };
+        let set = Expr::SubscriptSet {
+            receiver: bx(Expr::Ident(sym(1))),
+            index_args: vec![sp(Expr::Int(0))],
+            value: bx(Expr::Int(9)),
+        };
+        assert_all_distinct(&[get(0), get(1), get(2), set]);
+    }
+
+    #[test]
+    fn field_set_receiver_is_optional() {
+        let make = |receiver| Expr::FieldSet {
+            receiver,
+            field: sp(sym(1)),
+            value: bx(Expr::Int(1)),
+        };
+        assert_all_distinct(&[make(None), make(Some(sp(sym(2)))), make(Some(sp(sym(3))))]);
+    }
+
+    // Literals, ranges and closures.
+
+    #[test]
+    fn list_and_map_literals_keep_order_and_duplicates() {
+        let list = |xs: &[i32]| Expr::ListLiteral(xs.iter().map(|&x| sp(Expr::Int(x))).collect());
+        assert_all_distinct(&[
+            list(&[]),
+            list(&[1]),
+            list(&[1, 1]),
+            list(&[1, 2]),
+            list(&[2, 1]),
+        ]);
+
+        let entry = |k: &str, v: i32| (sp(Expr::Str(k.into())), sp(Expr::Int(v)));
+        let map = |entries: Vec<(Spanned<Expr>, Spanned<Expr>)>| Expr::MapLiteral(entries);
+        assert_all_distinct(&[
+            map(vec![]),
+            map(vec![entry("a", 1)]),
+            map(vec![entry("a", 1), entry("a", 1)]),
+            map(vec![entry("a", 1), entry("b", 2)]),
+            map(vec![entry("b", 2), entry("a", 1)]),
+        ]);
+    }
+
+    #[test]
+    fn range_inclusive_flag_and_bounds_matter() {
+        let make = |from, to, inclusive| Expr::Range {
+            from: bx(Expr::Int(from)),
+            to: bx(Expr::Int(to)),
+            inclusive,
+        };
+        assert_all_distinct(&[
+            make(1, 5, true),
+            make(1, 5, false),
+            make(1, 6, true),
+            make(0, 5, true),
+            make(5, 1, true),
+        ]);
+    }
+
+    #[test]
+    fn closure_and_move_with_the_same_parts_are_distinct() {
+        let closure = Expr::Closure {
+            params: vec![sp(sym(1))],
+            body: brk(),
+        };
+        let owning = Expr::Move {
+            params: vec![sp(sym(1))],
+            body: brk(),
+        };
+        assert_ne!(closure, owning);
+        assert_ne!(
+            closure,
+            Expr::Closure {
+                params: vec![sp(sym(1)), sp(sym(2))],
+                body: brk(),
+            }
+        );
+        assert_ne!(
+            closure,
+            Expr::Closure {
+                params: vec![sp(sym(1))],
+                body: Box::new(sp(Stmt::Continue)),
+            }
+        );
+    }
+
+    #[test]
+    fn unsafe_block_compares_its_body() {
+        assert_eq!(Expr::Unsafe(brk()), Expr::Unsafe(brk()));
+        assert_ne!(
+            Expr::Unsafe(brk()),
+            Expr::Unsafe(Box::new(sp(Stmt::Continue)))
+        );
+        assert_ne!(
+            Expr::Unsafe(brk()),
+            Expr::Closure {
+                params: vec![],
+                body: brk()
+            }
+        );
+    }
+
+    // Spans and ownership.
+
+    #[test]
+    fn spans_take_part_in_equality() {
+        let a = Expr::Is {
+            value: Box::new(at(Expr::Ident(sym(1)), 0, 1)),
+            type_name: Box::new(at(Expr::Ident(sym(2)), 5, 8)),
+        };
+        let moved = Expr::Is {
+            value: Box::new(at(Expr::Ident(sym(1)), 0, 1)),
+            type_name: Box::new(at(Expr::Ident(sym(2)), 5, 9)),
+        };
+        assert_ne!(a, moved);
+        assert_ne!(at(Expr::Null, 0, 4), at(Expr::Null, 1, 5));
+        assert_eq!(at(Expr::Null, 0, 4), at(Expr::Null, 0, 4));
+    }
+
+    #[test]
+    fn empty_and_adjacent_spans_are_representable() {
+        assert_ne!(at(Expr::This, 3, 3), at(Expr::This, 3, 4));
+        assert_eq!(at(Expr::This, 3, 3).1.len(), 0);
+        assert_eq!(at(Expr::This, 0, usize::MAX).1.end, usize::MAX);
+    }
+
+    #[test]
+    fn clone_is_deep() {
+        let original = Expr::BinaryOp {
+            op: BinaryOp::Add,
+            left: bx(Expr::Int(1)),
+            right: bx(Expr::ListLiteral(vec![sp(Expr::Int(2))])),
+        };
+        let mut copy = original.clone();
+        if let Expr::BinaryOp { left, right, .. } = &mut copy {
+            left.0 = Expr::Int(99);
+            if let Expr::ListLiteral(items) = &mut right.0 {
+                items.push(sp(Expr::Int(3)));
+            }
+        }
+        assert_ne!(original, copy);
+        let Expr::BinaryOp { left, right, .. } = &original else {
+            unreachable!()
+        };
+        assert_eq!(left.0, Expr::Int(1));
+        assert_eq!(right.0, Expr::ListLiteral(vec![sp(Expr::Int(2))]));
+    }
+
+    #[test]
+    fn deeply_nested_expressions_clone_compare_and_drop() {
+        let mut expr = Expr::Int(0);
+        for _ in 0..500 {
+            expr = Expr::UnaryOp {
+                op: UnaryOp::Neg,
+                operand: Box::new(sp(expr)),
+            };
+        }
+        let copy = expr.clone();
+        assert_eq!(expr, copy);
+        assert!(format!("{expr:?}").starts_with("UnaryOp"));
+    }
+
+    // Declarations.
+
+    #[test]
+    fn parameter_flags_and_types_matter() {
+        let base = param(1).0;
+        let typed = Parameter {
+            param_type: Some(sp(sym(9))),
+            ..param(1).0
+        };
+        let optional = Parameter {
+            optional: true,
+            ..param(1).0
+        };
+        let mutable = Parameter {
+            mutable: true,
+            ..param(1).0
+        };
+        let renamed = param(2).0;
+        assert_all_distinct(&[base, typed, optional, mutable, renamed]);
+    }
+
+    #[test]
+    fn method_sig_name_params_and_shape_matter() {
+        let named = |params| MethodSig::Named {
+            name: sym(1),
+            params,
+        };
+        assert_all_distinct(&[
+            named(vec![]),
+            named(vec![param(1)]),
+            named(vec![param(1), param(2)]),
+            named(vec![param(2), param(1)]),
+            MethodSig::Getter(sym(1)),
+            MethodSig::Construct {
+                name: sym(1),
+                params: vec![],
+            },
+        ]);
+    }
+
+    #[test]
+    fn operator_signature_depends_on_op_and_params() {
+        let make = |op, params| MethodSig::Operator { op, params };
+        assert_ne!(
+            make(MethodOps::Minus, vec![]),
+            make(MethodOps::Minus, vec![param(1)])
+        );
+        assert_ne!(
+            make(MethodOps::Minus, vec![param(1)]),
+            make(MethodOps::Plus, vec![param(1)])
+        );
+        assert_eq!(make(MethodOps::Neg, vec![]), make(MethodOps::Neg, vec![]));
+    }
+
+    #[test]
+    fn method_modifier_flags_each_change_equality() {
+        let base = method(1);
+        let variants: Vec<Method> = vec![
+            Method {
+                is_public: true,
+                ..method(1)
+            },
+            Method {
+                is_static: true,
+                ..method(1)
+            },
+            Method {
+                is_foreign: true,
+                ..method(1)
+            },
+            Method {
+                is_unsafe: true,
+                ..method(1)
+            },
+            Method {
+                volatile: true,
+                ..method(1)
+            },
+            Method {
+                mutable: true,
+                ..method(1)
+            },
+            Method {
+                take: true,
+                ..method(1)
+            },
+            Method {
+                body: Some(sp(Stmt::Block(vec![]))),
+                ..method(1)
+            },
+            Method {
+                type_args: vec![sp(sym(7))],
+                ..method(1)
+            },
+            Method {
+                attributes: vec![sp(flag(1))],
+                ..method(1)
+            },
+            method(2),
+        ];
+        assert_eq!(base, method(1));
+        for (i, v) in variants.iter().enumerate() {
+            assert_ne!(&base, v, "variant {i} equals the base method");
+        }
+        assert_all_distinct(&variants);
+    }
+
+    #[test]
+    fn class_decl_fields_each_change_equality() {
+        let base = class(1);
+        let variants = vec![
+            ClassDecl {
+                parent: Some(sp(sym(2))),
+                ..class(1)
+            },
+            ClassDecl {
+                is_foreign: true,
+                ..class(1)
+            },
+            ClassDecl {
+                methods: vec![sp(method(1))],
+                ..class(1)
+            },
+            ClassDecl {
+                type_args: vec![sp(sym(3))],
+                ..class(1)
+            },
+            ClassDecl {
+                attributes: vec![sp(flag(1))],
+                ..class(1)
+            },
+            class(2),
+        ];
+        assert_eq!(base, class(1));
+        for (i, v) in variants.iter().enumerate() {
+            assert_ne!(&base, v, "variant {i} equals the base class");
+        }
+    }
+
+    #[test]
+    fn class_method_order_matters() {
+        let make = |order: [u32; 2]| ClassDecl {
+            methods: order.iter().map(|&n| sp(method(n))).collect(),
+            ..class(1)
+        };
+        assert_eq!(make([1, 2]), make([1, 2]));
+        assert_ne!(make([1, 2]), make([2, 1]));
+    }
+
+    // Attributes.
+
+    #[test]
+    fn attribute_bodies_are_distinct() {
+        let value = |lit| AttributeBody::Value(sp(lit));
+        let group = |pairs: Vec<(u32, AttributeLiteral)>| {
+            AttributeBody::Group(
+                pairs
+                    .into_iter()
+                    .map(|(k, v)| (sp(sym(k)), sp(v)))
+                    .collect(),
+            )
+        };
+        assert_all_distinct(&[
+            AttributeBody::Flag,
+            value(AttributeLiteral::Num(1.0)),
+            value(AttributeLiteral::Num(2.0)),
+            value(AttributeLiteral::Str("1".into())),
+            value(AttributeLiteral::Bool(true)),
+            value(AttributeLiteral::Null),
+            value(AttributeLiteral::Ident(sym(1))),
+            group(vec![]),
+            group(vec![(1, AttributeLiteral::Null)]),
+            group(vec![
+                (1, AttributeLiteral::Null),
+                (2, AttributeLiteral::Null),
+            ]),
+            group(vec![
+                (2, AttributeLiteral::Null),
+                (1, AttributeLiteral::Null),
+            ]),
+        ]);
+    }
+
+    #[test]
+    fn attribute_literal_variants_are_distinct() {
+        assert_all_distinct(&[
+            AttributeLiteral::Num(0.0),
+            AttributeLiteral::Str(String::new()),
+            AttributeLiteral::Bool(false),
+            AttributeLiteral::Null,
+            AttributeLiteral::Ident(sym(0)),
+        ]);
+    }
+
+    #[test]
+    fn attribute_runtime_flag_name_and_span_matter() {
+        let base = flag(1);
+        assert_eq!(base, flag(1));
+        assert_ne!(
+            base,
+            Attribute {
+                is_runtime: true,
+                ..flag(1)
+            }
+        );
+        assert_ne!(
+            base,
+            Attribute {
+                span: 0..2,
+                ..flag(1)
+            }
+        );
+        assert_ne!(base, flag(2));
+    }
+
+    // Statements and modules.
+
+    #[test]
+    fn if_else_branch_presence_matters() {
+        let make = |else_branch| Stmt::If {
+            condition: sp(Expr::Bool(true)),
+            then_branch: brk(),
+            else_branch,
+        };
+        assert_all_distinct(&[
+            make(None),
+            make(Some(brk())),
+            make(Some(Box::new(sp(Stmt::Continue)))),
+        ]);
+    }
+
+    #[test]
+    fn return_with_and_without_value_are_distinct() {
+        assert_all_distinct(&[
+            Stmt::Return(None),
+            Stmt::Return(Some(sp(Expr::Null))),
+            Stmt::Return(Some(sp(Expr::Int(0)))),
+        ]);
+    }
+
+    #[test]
+    fn var_flags_and_initializer_matter() {
+        let base = var(1);
+        let Stmt::Var { .. } = &base else {
+            unreachable!()
+        };
+        let with = |f: fn(&mut Stmt)| {
+            let mut s = var(1);
+            f(&mut s);
+            s
+        };
+        let variants = vec![
+            with(|s| {
+                if let Stmt::Var { mutable, .. } = s {
+                    *mutable = false
+                }
+            }),
+            with(|s| {
+                if let Stmt::Var { is_public, .. } = s {
+                    *is_public = true
+                }
+            }),
+            with(|s| {
+                if let Stmt::Var { initializer, .. } = s {
+                    *initializer = Some(sp(Expr::Null))
+                }
+            }),
+            with(|s| {
+                if let Stmt::Var { attributes, .. } = s {
+                    attributes.push(sp(flag(1)))
+                }
+            }),
+            var(2),
+        ];
+        for (i, v) in variants.iter().enumerate() {
+            assert_ne!(&base, v, "variant {i} equals the base var");
+        }
+        assert_eq!(base, var(1));
+    }
+
+    #[test]
+    fn block_nesting_is_not_flattened() {
+        let flat = Stmt::Block(vec![sp(Stmt::Break), sp(Stmt::Continue)]);
+        let nested = Stmt::Block(vec![sp(Stmt::Block(vec![
+            sp(Stmt::Break),
+            sp(Stmt::Continue),
+        ]))]);
+        assert_all_distinct(&[Stmt::Block(vec![]), flat, nested]);
+    }
+
+    #[test]
+    fn import_forms_are_distinct() {
+        let import = |alias: Option<u32>, names: Vec<ImportName>| Stmt::Import {
+            module: sp("geometry".into()),
+            module_alias: alias.map(|n| sp(sym(n))),
+            names,
+        };
+        let name = |n: u32, alias: Option<u32>| ImportName {
+            name: sp(sym(n)),
+            alias: alias.map(|a| sp(sym(a))),
+        };
+        assert_all_distinct(&[
+            import(None, vec![]),
+            import(Some(1), vec![]),
+            import(Some(2), vec![]),
+            import(None, vec![name(1, None)]),
+            import(None, vec![name(1, Some(2))]),
+            import(None, vec![name(1, None), name(2, None)]),
+            import(None, vec![name(2, None), name(1, None)]),
+            Stmt::Import {
+                module: sp("other".into()),
+                module_alias: None,
+                names: vec![],
+            },
+        ]);
+    }
+
+    #[test]
+    fn module_is_an_ordered_list_of_spanned_statements() {
+        let module: Module = vec![
+            at(Stmt::Class(class(1)), 0, 20),
+            at(var(2), 21, 30),
+            at(Stmt::Return(None), 31, 38),
+        ];
+        assert_eq!(module, module.clone());
+        assert_eq!(Module::new(), Module::new());
+
+        let mut reordered = module.clone();
+        reordered.swap(0, 2);
+        assert_ne!(module, reordered);
+
+        let mut respanned = module.clone();
+        respanned[1].1 = 21..31;
+        assert_ne!(module, respanned);
+
+        let mut shorter = module.clone();
+        shorter.pop();
+        assert_ne!(module, shorter);
+    }
+
+    // Debug output.
+
+    #[test]
+    fn debug_output_names_variants_and_symbols() {
+        assert_eq!(format!("{:?}", Expr::Null), "Null");
+        assert_eq!(format!("{:?}", Expr::Ident(sym(3))), "Ident(SymbolId(3))");
+        assert_eq!(format!("{:?}", MethodOps::TripleDot), "TripleDot");
+        let text = format!(
+            "{:?}",
+            Expr::Range {
+                from: bx(Expr::Int(1)),
+                to: bx(Expr::Int(2)),
+                inclusive: false
+            }
+        );
+        assert!(text.contains("Range") && text.contains("inclusive: false"));
+    }
+}
