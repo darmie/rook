@@ -2,7 +2,7 @@ use rook_common::{Span, Spanned, SymbolId, interner::Interner};
 use rook_diagnostics::Diagnostic;
 
 use crate::{
-    ast::{Attribute, Module, Stmt},
+    ast::{Attribute, Module, Stmt, SuperClassDecl},
     lexer::{Docs, Lexeme, Token, lex},
 };
 
@@ -217,6 +217,8 @@ impl Parser {
             Vec::new()
         };
 
+        self.skip_new_lines();
+
         // class Dog is Animal
         let superclass = if self.match_token(&Token::Is) {
             self.skip_new_lines();
@@ -232,7 +234,19 @@ impl Parser {
             let s_class_name_span = self.previous().span.clone();
             let s_class_sym = self.interner.intern(&s_class_name);
 
-            Some((s_class_sym, s_class_name_span))
+            let s_type_args = if self.check(&Token::Lt) {
+                self.parse_type_args()
+            } else {
+                Vec::new()
+            };
+
+            Some((
+                SuperClassDecl {
+                    name: (s_class_sym, s_class_name_span.clone()),
+                    type_args: s_type_args,
+                },
+                s_class_name_span.start..self.prev_span().end,
+            ))
         } else {
             None
         };
@@ -262,7 +276,6 @@ impl Parser {
 
     fn parse_type_args(&mut self) -> Vec<Spanned<SymbolId>> {
         let mut type_args = Vec::new();
-
         // <
         if self.match_token(&Token::Lt) {
             self.skip_new_lines();
@@ -285,6 +298,7 @@ impl Parser {
             self.skip_new_lines();
 
             while self.match_token(&Token::Comma) {
+                self.skip_new_lines();
                 if !self.check(&Token::Ident) {
                     let span = self.cur_span();
                     self.diagnostics
@@ -299,12 +313,10 @@ impl Parser {
                 let type_sym = self.interner.intern(&type_name);
 
                 type_args.push((type_sym, type_name_span));
-
-                self.skip_new_lines();
             }
 
-            self.expect(&Token::Gt, "expected '>'");
             self.skip_new_lines();
+            self.expect(&Token::Gt, "expected '>'");
         }
 
         type_args
@@ -858,5 +870,229 @@ mod ast_tests {
         let decls = class_decls(&result);
         assert_eq!(decls.len(), 1);
         assert_eq!(decls[0].name.1, 22..23);
+    }
+
+    // ---- Superclass type arguments ----
+
+    fn parent_of(decl: &crate::ast::ClassDecl) -> &crate::ast::SuperClassDecl {
+        &decl.parent.as_ref().expect("class has a superclass").0
+    }
+
+    fn arg_spans(args: &[Spanned<SymbolId>]) -> Vec<Span> {
+        args.iter().map(|(_, s)| s.clone()).collect()
+    }
+
+    #[test]
+    fn test_superclass_type_arguments() {
+        let result = parse("class Dog is Animal<T> {}");
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        let parent = parent_of(decls[0]);
+        assert_eq!(parent.name.1, 13..19);
+        assert_eq!(arg_spans(&parent.type_args), vec![20..21]);
+        assert!(decls[0].type_args.is_empty());
+    }
+
+    #[test]
+    fn test_superclass_with_several_type_arguments() {
+        let result = parse("class Pair is Tuple<A, B, C> {}");
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        let parent = parent_of(decls[0]);
+        assert_eq!(parent.name.1, 14..19);
+        assert_eq!(arg_spans(&parent.type_args), vec![20..21, 23..24, 26..27]);
+    }
+
+    #[test]
+    fn test_superclass_without_type_arguments_has_none() {
+        let result = parse("class Dog is Animal {}");
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        assert!(parent_of(decls[0]).type_args.is_empty());
+    }
+
+    #[test]
+    fn test_class_and_superclass_type_arguments_are_kept_apart() {
+        let result = parse("class Box<K, V> is Container<V> {}");
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        assert_eq!(arg_spans(&decls[0].type_args), vec![10..11, 13..14]);
+        let parent = parent_of(decls[0]);
+        assert_eq!(parent.name.1, 19..28);
+        assert_eq!(arg_spans(&parent.type_args), vec![29..30]);
+    }
+
+    #[test]
+    fn test_foreign_generic_class_with_generic_superclass() {
+        let result = parse("foreign class Buffer<T> is Resource<T> {}");
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        assert!(decls[0].is_foreign);
+        assert_eq!(decls[0].type_args.len(), 1);
+        assert_eq!(parent_of(decls[0]).type_args.len(), 1);
+    }
+
+    #[test]
+    fn test_superclass_type_arguments_may_wrap_lines() {
+        for source in [
+            "class Dog is Animal<\nT> {}",
+            "class Dog is Animal<T\n> {}",
+            "class Dog is Animal<T>\n{}",
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            assert_eq!(parent_of(decls[0]).type_args.len(), 1, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_generic_superclass_chain() {
+        let result = parse("class A<T> {}\nclass B<T> is A<T> {}\nclass C is B<Num> {}");
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 3);
+        assert!(decls[0].parent.is_none());
+        assert_eq!(arg_spans(&parent_of(decls[1]).type_args), vec![30..31]);
+        assert_eq!(arg_spans(&parent_of(decls[2]).type_args), vec![49..52]);
+    }
+
+    #[test]
+    fn test_superclass_span_covers_its_type_arguments() {
+        for (source, expected) in [
+            ("class Dog is Animal {}", 13..19),
+            ("class Dog is Animal<T> {}", 13..22),
+            ("class Pair is Tuple<A, B> {}", 14..25),
+            ("class Dog is Animal<T>\n{}", 13..22),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            let span = decls[0].parent.as_ref().expect("superclass").1.clone();
+            assert_eq!(span, expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_superclass_type_argument_errors() {
+        for (source, first) in [
+            ("class Dog is Animal<> {}", "expected type argument"),
+            ("class Dog is Animal<T,> {}", "expected type argument"),
+            ("class Dog is Animal<1> {}", "expected type argument"),
+            ("class Dog is Animal<", "expected type argument"),
+            ("class Dog is Animal<T U> {}", "expected '>'"),
+            ("class Dog is Animal<T {}", "expected '>'"),
+            ("class Dog is Animal<T", "expected '>'"),
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result)[0], first, "{source}");
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source}");
+            assert!(decls[0].parent.is_some(), "{source}");
+        }
+    }
+
+    #[test]
+    fn test_unclosed_superclass_type_arguments_label() {
+        let result = parse("class Dog is Animal<T {}");
+        assert_eq!(messages(&result), vec!["expected '>'"]);
+        assert_eq!(result.diagnostics[0].labels[0].span, 22..23);
+    }
+
+    #[test]
+    fn test_recovery_after_bad_superclass_type_arguments() {
+        let result = parse("class A is B<> {}\nclass C {}");
+        assert_eq!(messages(&result)[0], "expected type argument");
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 2);
+        assert_eq!(decls[1].name.1, 24..25);
+    }
+
+    #[test]
+    fn test_second_class_on_the_line_of_a_generic_superclass() {
+        let result = parse("class A is B<T> {} class C {}");
+        assert_eq!(messages(&result), vec!["expected newline after statement"]);
+        assert_eq!(class_decls(&result).len(), 2);
+    }
+
+    #[test]
+    fn test_parse_never_panics_on_cut_generic_class_headers() {
+        let source = "foreign class Box<K, V> is Container<K, V> {\n}\nclass Dog is Animal<T> {}\n";
+        for end in 0..=source.len() {
+            let _ = parse(&source[..end]);
+        }
+        for start in 0..=source.len() {
+            let _ = parse(&source[start..]);
+        }
+    }
+
+    // ---- Newline before `is` ----
+
+    #[test]
+    fn test_newline_before_is() {
+        for source in [
+            "class Dog\nis Animal {}",
+            "class Dog\n\nis Animal {}",
+            "class Dog<T>\nis Animal {}",
+            "class Dog\nis\nAnimal\n{}",
+            "foreign class Handle\nis Resource {}",
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert!(decls[0].parent.is_some(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_newline_before_is_keeps_spans() {
+        let result = parse("class Dog\nis Animal {}");
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        assert_eq!(decls[0].name.1, 6..9);
+        assert_eq!(parent_of(decls[0]).name.1, 13..19);
+        assert_eq!(result.module[0].1, 0..22);
+    }
+
+    #[test]
+    fn test_newline_before_is_with_type_arguments() {
+        let result = parse("class Dog<T>\nis Animal<T> {}");
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        assert_eq!(arg_spans(&decls[0].type_args), vec![10..11]);
+        let parent = parent_of(decls[0]);
+        assert_eq!(parent.name.1, 16..22);
+        assert_eq!(arg_spans(&parent.type_args), vec![23..24]);
+    }
+
+    #[test]
+    fn test_newline_before_is_and_before_the_brace() {
+        let result = parse("class Dog\nis Animal<T>\n{\n}");
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        assert_eq!(parent_of(decls[0]).type_args.len(), 1);
+        assert_eq!(result.module[0].1, 0..26);
+    }
+
+    #[test]
+    fn test_missing_superclass_name_after_a_newline() {
+        let result = parse("class Dog\nis {}");
+        assert_eq!(messages(&result), vec!["expected superclass name"]);
+        assert_eq!(result.diagnostics[0].labels[0].span, 13..14);
+    }
+
+    #[test]
+    fn test_only_one_superclass_after_a_newline() {
+        let result = parse("class Dog\nis Animal\nis Pet {}");
+        assert_eq!(messages(&result)[0], "expected '{' after class name");
+    }
+
+    #[test]
+    fn test_name_followed_by_a_newline_and_another_class() {
+        let result = parse("class A\nclass B {}");
+        assert_eq!(messages(&result)[0], "expected '{' after class name");
+        assert_eq!(result.diagnostics[0].labels[0].span, 8..13);
+        assert_eq!(class_decls(&result).len(), 2);
     }
 }
