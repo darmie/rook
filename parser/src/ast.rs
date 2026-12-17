@@ -310,6 +310,7 @@ pub enum AttributeLiteral {
     Num(f64),
     Str(String),
     Bool(bool),
+    List(Vec<Spanned<AttributeLiteral>>),
     Null,
     /// Bare identifier, e.g. `#platform = macOS`. Stored as a symbol so
     /// downstream consumers can treat it identifier-ish.

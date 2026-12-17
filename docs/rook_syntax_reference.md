@@ -376,11 +376,26 @@ A declaration introduces a name: an import, a module-level binding, a function, 
 
 ```
 decl       = { attr } ( import | binding | funcdecl | classdecl | protocoldecl )
-attr       = "#" ident [ "(" [ attrarg { "," attrarg } ] ")" ]
-attrarg    = string | number | ident | ident "=" ( string | number | ident )
+attr       = "#" ident [ "=" attrvalue | "(" [ attrentry { "," attrentry } ] ")" ]
+attrentry  = ident [ "=" attrvalue ]
+attrvalue  = attrlit | "[" attrvalue { "," attrvalue } "]"
+attrlit    = string | number | "true" | "false" | ident
 ```
 
 An attribute sits on its own line or on the same line as its declaration. Attribute names are not keywords, and an unknown name is an error. The attributes in the language specification are `#link`, `#export`, `#packed`, `#align`, `#global_allocator`, `#panic_handler`, `#entry`, `#no_runtime`, `#abort_on_panic` and `#unsafe_sendable`.
+
+An attribute has one of four forms. Here `name` stands for an attribute name.
+
+```
+#name                        a flag: the attribute is present
+#name = "text"               a value: a string, a number, true, false or an identifier
+#name = [a, b, c]            a list: several values for one name
+#name(flag, key = value)     a group: several attributes declared under one name
+```
+
+- A flag has no value. A value or a list follows `=`, so `#link = "c"` and `#align = 64` take their argument without parentheses.
+- A list holds one or more values, and a value in a list can be a list, as in `[[1, 2], [3]]`. All of them belong to the one name before the `=`.
+- A group declares several attributes with one `#`. Each entry is a flag or a `key = value` pair, and its value can be a list.
 
 ### Imports
 
@@ -563,19 +578,19 @@ The systems tiers add no new expression forms beyond `unsafe`. They add class ki
 
 ### Attributes
 
-| Attribute | Written on | Arguments | Tier |
+| Attribute | Written on | Value | Tier |
 | --- | --- | --- | --- |
-| `#link("c")` | a `foreign func` | library name as a string | L4 |
-| `#export("name")` | a `func` | the C symbol to export | L4 |
+| `#link = "c"` | a `foreign func` | library name as a string | L4 |
+| `#export = "name"` | a `func` | the C symbol to export | L4 |
 | `#packed` | a `foreign class` | none; removes padding | L4 |
-| `#align(64)` | a `foreign class` | alignment in bytes | L4 |
+| `#align = 64` | a `foreign class` | alignment in bytes | L4 |
 | `#unsafe_sendable` | a `foreign class` | none; the programmer's promise | L5 |
 | `#global_allocator` | a class implementing `Allocator` | none | L6 |
 | `#panic_handler` | a `func` returning `Never` | none | L6 |
 | `#entry` | a `func` returning `Never` | none | L6 |
 | `#no_runtime`, `#abort_on_panic` | a package | none; see Freestanding in the language specification | L6 |
 
-An attribute is part of the declaration it precedes. `#repr(C)` is implicit on every `foreign class` and cannot be written.
+An attribute is part of the declaration it precedes. `#repr = C` is implicit on every `foreign class` and cannot be written.
 
 ### Foreign classes and volatile fields
 
@@ -589,7 +604,7 @@ foreign class Header {
 }
 
 #packed foreign class WireHeader { var tag: U8  var size: U32 }
-#align(64) foreign class CacheLine { var words: Array<U64, 8> }
+#align = 64 foreign class CacheLine { var words: Array<U64, 8> }
 
 foreign class Uart {
   volatile var data: U32
@@ -621,10 +636,10 @@ let b = unsafe { p.offset(4).read() }
 ### Calling C and being called
 
 ```
-#link("c")
+#link = "c"
 foreign func strlen(s: CString): USize
 
-#export("rook_on_event")
+#export = "rook_on_event"
 func onEvent(code: I32): I32 { ... }        // callable from C
 ```
 
@@ -697,8 +712,10 @@ The whole language fits in the productions below. The grammar is LL(2) except fo
 module       = { item }
 item         = { attr } ( import | funcdecl | classdecl | protocoldecl | statement )
 
-attr         = "#" ident [ "(" [ attrarg { "," attrarg } ] ")" ]
-attrarg      = string | number | ident | ident "=" ( string | number | ident )
+attr         = "#" ident [ "=" attrvalue | "(" [ attrentry { "," attrentry } ] ")" ]
+attrentry    = ident [ "=" attrvalue ]
+attrvalue    = attrlit | "[" attrvalue { "," attrvalue } "]"
+attrlit      = string | number | "true" | "false" | ident
 
 import       = "import" string [ "for" importitem { "," importitem } | "as" ident ]
 importitem   = ident [ "as" ident ]
