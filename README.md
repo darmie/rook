@@ -45,7 +45,7 @@ var bytes = b.finish()   // `b` is moved; using it again is a compile error
 ## Notice To Observers and Contributors
 Rook is currently in early development and is not yet stable. The language and its standard library are subject to change, and there may be breaking changes between releases. Contributions are welcome, but please be aware that the project is still in its infancy and I **_do not_** intend to use AI to generate code for this project. 
 
-I plan to implement the compiler and standard library myself, taking all my learnings from my own experience pre-AI and post-AI, to see how much better I can do by myself. I will be using AI to assist me in writing documentation like the language reference, generating examples, and other non-code tasks.
+I plan to implement the compiler and standard library myself, taking all my learnings from my own experience pre-AI and post-AI, to see how much better I can do by myself. I will be using AI to assist me in writing documentation like the language reference, generating unit tests examples, and other non-code tasks.
 
 
 # License
