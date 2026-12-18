@@ -194,7 +194,7 @@ impl Parser {
 }
 
 #[cfg(test)]
-mod ast_tests {
+mod parser_tests {
     use crate::ast::{AttributeBody, AttributeLiteral, ClassDecl, Stmt};
     use rook_common::SymbolId;
 

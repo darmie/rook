@@ -382,7 +382,7 @@ pub enum Stmt {
 }
 
 #[cfg(test)]
-mod tests {
+mod ast_tests {
     use super::*;
     use std::fmt::Debug;
 

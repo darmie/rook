@@ -55,7 +55,7 @@ impl Parser {
 
 #[cfg(test)]
 mod type_args_test {
-    use crate::ast_tests::{arg_spans, assert_clean, class_decls, messages, parent_of, parse};
+    use crate::parser_tests::{arg_spans, assert_clean, class_decls, messages, parent_of, parse};
 
     // ---- Type arguments ----
 

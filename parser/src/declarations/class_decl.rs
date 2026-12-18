@@ -94,7 +94,7 @@ impl Parser {
 mod class_decl_test {
     use crate::Parser;
     use crate::ast::Stmt;
-    use crate::ast_tests::{arg_spans, assert_clean, class_decls, messages, parent_of, parse};
+    use crate::parser_tests::{arg_spans, assert_clean, class_decls, messages, parent_of, parse};
     use rook_common::interner::Interner;
 
     // ---- Class declarations ----
