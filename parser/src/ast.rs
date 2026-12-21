@@ -70,8 +70,8 @@ pub enum MethodOps {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     // Number literals
-    Num(f64), // 2.5, 1.0, 1e3
-    Integer(u64),  // 42, 0x1F, 0xFFFFFFFFFFFFFFFF
+    Num(f64),     // 2.5, 1.0, 1e3
+    Integer(u64), // 42, 0x1F, 0xFFFFFFFFFFFFFFFF
     Int(i32),
     Int8(i8),
     Int16(i16),
@@ -207,6 +207,9 @@ pub enum Expr {
     },
     /// Unsafe block: `unsafe { p.read() }`
     Unsafe(Box<Spanned<Stmt>>),
+
+    /// Parentheses: `(expr)`
+    Paren(Box<Spanned<Expr>>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -215,7 +218,7 @@ pub struct ClassDecl {
     pub parent: Option<Spanned<SuperClassDecl>>, // super class
     pub is_foreign: bool,
     pub methods: Vec<Spanned<Method>>,
-    pub type_args: Vec<Spanned<Type>>,   // List<T>
+    pub type_args: Vec<Spanned<Type>>,       // List<T>
     pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
 }
 
@@ -238,8 +241,8 @@ pub struct Method {
     pub is_unsafe: bool,
     pub volatile: bool,
     pub type_args: Vec<Spanned<Type>>, // `System.run<Entity>()`
-    pub mutable: bool,                     // `mut append(b: UInt8) { _bytes.add(b) }`
-    pub take: bool,                        // `take finish(): List<UInt8> { _bytes }`
+    pub mutable: bool,                 // `mut append(b: UInt8) { _bytes.add(b) }`
+    pub take: bool,                    // `take finish(): List<UInt8> { _bytes }`
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -694,6 +697,7 @@ mod ast_tests {
             Expr::Closure { .. } => 34,
             Expr::Move { .. } => 35,
             Expr::Unsafe(_) => 36,
+            Expr::Paren(_) => 37,
         }
     }
 

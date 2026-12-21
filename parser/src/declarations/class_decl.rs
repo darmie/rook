@@ -96,6 +96,7 @@ mod class_decl_test {
     use crate::ast::Stmt;
     use crate::parser_tests::{
         arg_spans, assert_clean, class_decls, messages, module_texts, parent_of, parse,
+        statement_kinds,
     };
     use rook_common::interner::Interner;
 
@@ -275,15 +276,16 @@ mod class_decl_test {
 
     #[test]
     fn test_missing_class_name() {
-        for source in [
-            "class {}",
-            "class 42 {}",
-            "class \"A\" {}",
-            "class class {}",
+        // The `{}` after a rejected name is an empty block statement.
+        for (source, kinds) in [
+            ("class {}", vec![]),
+            ("class 42 {}", vec!["block"]),
+            ("class \"A\" {}", vec!["block"]),
+            ("class class {}", vec!["block"]),
         ] {
             let result = parse(source);
             assert_eq!(messages(&result), vec!["expected class name"], "{source}");
-            assert!(result.module.is_empty(), "{source}");
+            assert_eq!(statement_kinds(&result), kinds, "{source}");
         }
         let result = parse("class {}");
         assert_eq!(result.diagnostics[0].labels[0].span, 6..7);
@@ -410,12 +412,13 @@ mod class_decl_test {
 
     #[test]
     fn test_missing_superclass_name() {
-        // The `Animal` after a rejected `class` is an expression statement.
-        for (source, texts) in [
+        // After a rejected `class`, the `Animal` is an expression statement and
+        // the `{}` is an empty block statement.
+        for (source, kinds) in [
             ("class Dog is {}", vec![]),
-            ("class Dog is 42 {}", vec![]),
-            ("class Dog is \"A\" {}", vec![]),
-            ("class Dog is class Animal {}", vec!["Animal"]),
+            ("class Dog is 42 {}", vec!["block"]),
+            ("class Dog is \"A\" {}", vec!["block"]),
+            ("class Dog is class Animal {}", vec!["expr", "block"]),
         ] {
             let result = parse(source);
             assert_eq!(
@@ -423,7 +426,7 @@ mod class_decl_test {
                 vec!["expected superclass name"],
                 "{source}"
             );
-            assert_eq!(module_texts(source, &result), texts, "{source}");
+            assert_eq!(statement_kinds(&result), kinds, "{source}");
         }
         let result = parse("class Dog is {}");
         assert_eq!(result.diagnostics[0].labels[0].span, 13..14);

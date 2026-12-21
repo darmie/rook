@@ -262,6 +262,22 @@ mod parser_tests {
             .collect()
     }
 
+    /// What each statement of a module is: a class, a map, a block, another
+    /// expression or anything else.
+    pub(crate) fn statement_kinds(result: &ParserResult) -> Vec<&'static str> {
+        result
+            .module
+            .iter()
+            .map(|(stmt, _)| match stmt {
+                Stmt::Class(_) => "class",
+                Stmt::Block(_) => "block",
+                Stmt::Expr((crate::ast::Expr::MapLiteral(_), _)) => "map",
+                Stmt::Expr(_) => "expr",
+                _ => "other",
+            })
+            .collect()
+    }
+
     // ---- Empty and trivial modules ----
 
     #[test]
@@ -892,17 +908,23 @@ mod parser_tests {
 
     #[test]
     fn test_attributes_before_a_non_declaration_do_not_reach_a_later_class() {
-        // A number is an expression statement, so it stays in the module.
-        for (source, texts) in [
-            ("#a\n5\nclass A {}", vec!["5", "class A {}"]),
-            ("#a\n}\nclass A {}", vec!["class A {}"]),
-            ("#a\n{\nclass A {}", vec!["class A {}"]),
+        // A number is an expression statement and a `{` starts a block or a
+        // map, so each stays in the module before the class.
+        for (source, kinds) in [
+            ("#a\n5\nclass A {}", vec!["expr", "class"]),
+            ("#a\n}\nclass A {}", vec!["class"]),
+            ("#a\n{\nclass A {}", vec!["block", "class"]),
         ] {
             let result = parse(source);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
-            assert_eq!(module_texts(source, &result), texts, "{source:?}");
+            assert_eq!(statement_kinds(&result), kinds, "{source:?}");
+            assert_eq!(
+                module_texts(source, &result).last(),
+                Some(&"class A {}"),
+                "{source:?}"
+            );
         }
     }
 
@@ -1111,7 +1133,6 @@ mod parser_tests {
         for source in [
             "#a\n5\nclass A {}",
             "#a\n}\nclass A {}",
-            "#a\n{\nclass A {}",
             "#a\n\"s\"\nclass A {}",
             "#a\n)\nclass A {}",
             "#a\n<\nclass A {}",
@@ -1127,6 +1148,26 @@ mod parser_tests {
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
+        }
+    }
+
+    // A `{` starts a block or a map, which is an expression, so the run has
+    // no owner and the expression stays in the module.
+    #[test]
+    fn test_attributes_before_a_block_or_map_are_dropped_with_a_diagnostic() {
+        for (source, kind) in [
+            ("#a\n{}\nclass A {}", "block"),
+            ("#a {} class A {}", "block"),
+            ("#a\n{ x }\nclass A {}", "block"),
+            ("#a\n{\"x\": 1}\nclass A {}", "map"),
+            ("#a\n{x: 1}\nclass A {}", "map"),
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert!(decls[0].attributes.is_empty(), "{source:?}");
+            assert_eq!(statement_kinds(&result), [kind, "class"], "{source:?}");
         }
     }
 
@@ -1393,13 +1434,17 @@ mod parser_tests {
                 vec![ATTRIBUTE_VALUE_ERROR, "expected class name"],
                 "{source:?}"
             );
-            assert_eq!(module_texts(source, &result), ["A"], "{source:?}");
+            assert_eq!(statement_kinds(&result), ["expr", "block"], "{source:?}");
+            assert_eq!(module_texts(source, &result)[0], "A", "{source:?}");
         }
 
+        // The `A` and the `{}` after the swallowed word are an expression
+        // statement and an empty block statement.
         let source = "#a\n#b = foreign\nclass A {}";
         let result = parse(source);
         assert_eq!(messages(&result)[0], ATTRIBUTE_VALUE_ERROR);
-        assert_eq!(module_texts(source, &result), ["A"]);
+        assert_eq!(statement_kinds(&result), ["expr", "block"]);
+        assert_eq!(module_texts(source, &result)[0], "A");
     }
 
     // A class that ends at a missing `{` or `}` ends after the newlines the

@@ -92,6 +92,7 @@ mod var_decl_test {
 
     const NAME_ERROR: &str = "expected variable name";
     const EXPRESSION_ERROR: &str = "expected expression after '='";
+    const LIST_ERROR: &str = "expected ']' to close List literal";
 
     // ---- Helpers ----
 
@@ -165,6 +166,27 @@ mod var_decl_test {
                 }
                 _ => None,
             })
+            .collect()
+    }
+
+    /// An expression as text, with every name shown as `ident` because the
+    /// interner gives all names the same symbol.
+    fn describe(expr: &Expr) -> String {
+        match expr {
+            Expr::Ident(_) => "ident".to_string(),
+            Expr::ListLiteral(items) => {
+                let items: Vec<String> = items.iter().map(|(item, _)| describe(item)).collect();
+                format!("[{}]", items.join(", "))
+            }
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// Like `initializer_exprs`, shown as text.
+    fn initializer_shown(result: &ParserResult) -> Vec<Option<String>> {
+        initializer_exprs(result)
+            .iter()
+            .map(|initializer| initializer.as_ref().map(describe))
             .collect()
     }
 
@@ -794,6 +816,189 @@ mod var_decl_test {
         }
     }
 
+    // ---- List initializers ----
+
+    #[test]
+    fn test_a_list_initializer_holds_its_items() {
+        for (source, shown) in [
+            ("var x = []", "[]"),
+            ("var x = [\n]", "[]"),
+            ("var x = [1, 2, 3]", "[Integer(1), Integer(2), Integer(3)]"),
+            (
+                "var x = [a, \"s\", 2.5, null]",
+                "[ident, Str(\"s\"), Num(2.5), Null]",
+            ),
+            (
+                "var x = [[1], [2, 3]]",
+                "[[Integer(1)], [Integer(2), Integer(3)]]",
+            ),
+            ("var x = [1, 2,]", "[Integer(1), Integer(2)]"),
+            ("var x = [\n1,\n2\n]", "[Integer(1), Integer(2)]"),
+            ("var x = [()]", "[Null]"),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(var_names(source, &result), ["x"], "{source:?}");
+            assert_eq!(
+                initializer_shown(&result),
+                [Some(shown.to_string())],
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_the_list_initializer_span_covers_the_brackets() {
+        for (source, span) in [
+            ("var x = []", 8..10),
+            ("var x=[1]", 6..9),
+            ("var x = [1, 2, 3]", 8..17),
+            ("var x = [1, 2,]", 8..15),
+            ("var x = [\n1,\n2\n]", 8..16),
+            ("var x = [\n]", 8..11),
+            ("var x: Array<Int> = [1, 2]", 20..26),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let (_, found) = initializers(&result)[0].expect("an initializer");
+            assert_eq!(*found, span, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_the_items_of_a_list_initializer_have_their_own_spans() {
+        let source = "var x = [1, 22, \"s\"]";
+        let result = parse(source);
+        assert_clean(&result);
+        let (Expr::ListLiteral(items), _) = initializers(&result)[0].expect("an initializer")
+        else {
+            panic!("expected a list");
+        };
+        let spans: Vec<_> = items.iter().map(|(_, span)| span.clone()).collect();
+        assert_eq!(spans, [9..10, 12..14, 16..19]);
+    }
+
+    #[test]
+    fn test_the_statement_span_covers_a_list_initializer() {
+        for (source, expected) in [
+            ("var x = []", vec!["var x = []"]),
+            ("var x = [1, 2, 3]", vec!["var x = [1, 2, 3]"]),
+            ("var x = [\n1,\n2\n]", vec!["var x = [\n1,\n2\n]"]),
+            ("var x = [\n1,\n2\n]\n", vec!["var x = [\n1,\n2\n]"]),
+            ("var x = [1]   ", vec!["var x = [1]"]),
+            ("var x = [1] // c", vec!["var x = [1]"]),
+            (
+                "var x: Array<Int> = [1, 2]",
+                vec!["var x: Array<Int> = [1, 2]"],
+            ),
+            ("#a\nvar x = [1]", vec!["#a\nvar x = [1]"]),
+            (
+                "var x = [1]\nvar y = [2, 3]",
+                vec!["var x = [1]", "var y = [2, 3]"],
+            ),
+            (
+                "var x = [1] var y = [2]",
+                vec!["var x = [1]", "var y = [2]"],
+            ),
+            ("var x = [1]\nclass A {}", vec!["var x = [1]", "class A {}"]),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_texts(source, &result), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_list_initializer_belongs_to_its_own_variable() {
+        for (source, expected) in [
+            (
+                "var x = [1]\nvar y = [2, 3]",
+                vec![Some("[Integer(1)]"), Some("[Integer(2), Integer(3)]")],
+            ),
+            (
+                "var x = [1] var y = [2]",
+                vec![Some("[Integer(1)]"), Some("[Integer(2)]")],
+            ),
+            ("var x\nvar y = [1]", vec![None, Some("[Integer(1)]")]),
+            ("var x = [1]\nvar y", vec![Some("[Integer(1)]"), None]),
+            (
+                "var x = []\nvar y = 42",
+                vec![Some("[]"), Some("Integer(42)")],
+            ),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let expected: Vec<Option<String>> = expected
+                .into_iter()
+                .map(|shown| shown.map(str::to_string))
+                .collect();
+            assert_eq!(initializer_shown(&result), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_list_initializer_may_follow_a_type_hint() {
+        for (source, hint, shown) in [
+            (
+                "var x: Array<Int> = [1, 2]",
+                "Array<Int>",
+                "[Integer(1), Integer(2)]",
+            ),
+            ("var x: List<Num> = []", "List<Num>", "[]"),
+            ("var x: List<Num>= [1]", "List<Num>", "[Integer(1)]"),
+            ("var x: A<B<C>>= []", "A<B<C>>", "[]"),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(hint_texts(source, &result), [Some(hint)], "{source:?}");
+            assert_eq!(
+                initializer_shown(&result),
+                [Some(shown.to_string())],
+                "{source:?}"
+            );
+        }
+    }
+
+    // ---- List initializer errors ----
+
+    #[test]
+    fn test_an_unclosed_list_initializer_is_reported() {
+        for (source, shown, label, statement) in [
+            ("var x = [", "[]", "", "var x = ["),
+            (
+                "var x = [1, 2",
+                "[Integer(1), Integer(2)]",
+                "",
+                "var x = [1, 2",
+            ),
+            ("var x = [1 2]", "[Integer(1)]", "2", "var x = [1"),
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result), [LIST_ERROR], "{source:?}");
+            assert_eq!(label_texts(source, &result), [label], "{source:?}");
+            assert_eq!(
+                initializer_shown(&result)[0],
+                Some(shown.to_string()),
+                "{source:?}"
+            );
+            assert_eq!(module_texts(source, &result)[0], statement, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_number_that_is_too_large_in_a_list_initializer_is_left_out() {
+        let source = "var x = [1, 99999999999999999999, 3]";
+        let result = parse(source);
+        let found = messages(&result);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("Cannot parse '99999999999999999999'"));
+        assert_eq!(
+            initializer_shown(&result),
+            [Some("[Integer(1), Integer(3)]".to_string())]
+        );
+        assert_eq!(module_texts(source, &result), [source]);
+    }
+
     // ---- Initializer errors ----
 
     #[test]
@@ -988,5 +1193,19 @@ mod var_decl_test {
             }
         }
         assert_eq!(count, TOKENS.len().pow(4));
+    }
+
+    #[test]
+    fn test_parse_never_panics_on_cut_list_initializer_modules() {
+        const MODULE: &str = "#a\nvar x = [1, [2], \"s\"]\nvar y: A<B>= [\n]\nvar z = [1 2]\nvar w = [()]\nvar v = [";
+        for index in 0..=MODULE.len() {
+            if !MODULE.is_char_boundary(index) {
+                continue;
+            }
+            for source in [&MODULE[..index], &MODULE[index..]] {
+                let result = parse(source);
+                assert_module_invariants(source, &result);
+            }
+        }
     }
 }
