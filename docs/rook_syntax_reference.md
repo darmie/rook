@@ -136,15 +136,14 @@ Three tokens depend on context, and the lexer never decides them alone:
 
 - `>>` is read as two `>` tokens when the parser is inside a type argument list, so `List<List<Num>>` parses. Everywhere else it is the shift operator.
 - `|` opens and closes a closure parameter list when it is the first token after the `{` of a block, and is the bitwise or operator everywhere else.
-- `&` is the borrow marker in a type and a bitwise and in an expression. `?` is the option marker in a type, the postfix propagation operator and the conditional operator in an expression. The next chapters say how the parser tells these apart.
+- `&` is the borrow marker in a type and a bitwise and in an expression. `?` is the option marker at the start of a type, the postfix propagation operator and the conditional operator in an expression. The next chapters say how the parser tells these apart.
 
 ## Types
 
 A type is written after a colon, both on a name (`x: Num`) and on a function result (`area(r: Num): Num`). Every type form fits one grammar:
 
 ```
-type       = postfix
-postfix    = primary { "?" }                          (* Option *)
+type       = [ "?" ] primary                          (* Option *)
 primary    = path [ typeargs ]
            | "Func" "(" [ typelist ] ")" [ ":" type ]
            | "Block" "(" [ typelist ] ")" [ ":" type ]
@@ -152,8 +151,8 @@ primary    = path [ typeargs ]
            | "Never" | "Self" | "_"
            | "(" type ")"
 path       = ident { "." ident }                     (* module.Type *)
-typeargs   = "<" typearg { "," typearg } ">"
-typearg    = type | integer                          (* integer: const argument *)
+typeargs   = "<" typearg { "," typearg } [ "," ] ">"
+typearg    = type | integer | string                 (* integer, string: const argument *)
 typelist   = type { "," type }
 ```
 
@@ -161,7 +160,7 @@ typelist   = type { "," type }
 | --- | --- | --- |
 | Named type | `Point`, `String`, `Num` | L0 |
 | Generic application | `List<Num>`, `Map<String, Point>` | L1 |
-| Option | `Point?` | L1 |
+| Option | `?Point` | L1 |
 | Function value | `Func(Num, Num): Num` | L1 |
 | Typed fiber | `Fiber<Num, String>` | L1 |
 | Never returns | `Never` | L1 |
@@ -174,14 +173,16 @@ typelist   = type { "," type }
 
 ### Rules
 
-- A trailing `?` makes an option. `T??` is a syntax error, because an option of an option has no use here. \[Proposed\]
-- `?` binds tighter than the result `:`, so `Func(Num): Num?` is a function returning an option. Parentheses group when you want the other reading: `(Func(Num): Num)?`. \[Proposed\]
+- A `?` in front of a type makes an option: `?Point`. `??T` is a syntax error, because an option of an option has no use here. \[Proposed\]
+- `?` applies to the whole type after it, so `?Func(Num): Num` is an option of a function type, and `Func(Num): ?Num` is a function returning an option. Neither needs parentheses. \[Proposed\]
+- A `?` after a type is never part of it, so `x is Num ? a : b` reads as the conditional operator. \[Proposed\]
 - A function type with no result type returns `Null`, the same as a function declaration with no result type.
 - `Func(...)` is an owned closure value that can escape. `Block(...)` is a parameter type only and means a closure that is used during the call and cannot be stored. \[Specified\]
 - `&T` and `&mut T` are written only as a function's result type, where they say the result borrows from an argument. The parser accepts them in any type position so error messages can be good. The L3 checker rejects them everywhere else. \[Specified\]
 - `_` asks the compiler to infer that part of the type: `var xs: List<_> = List.new()`. It is an error in a declaration's signature. \[Proposed\]
 - `Self` is the implementing type inside a `protocol`, and the enclosing class inside a `class`.
-- A number in a type argument list is a const argument, as in `Array<U64, 8>`. Only integer literals and `let` constants known at compile time are allowed. \[L4, Proposed\]
+- A number or a string in a type argument list is a const argument, as in `Array<U64, 8>` and `Tagged<"user">`. Only integer literals, string literals without interpolation and `let` constants known at compile time are allowed. \[L4, Proposed\]
+- A type argument list can end with a comma: `Map<K, V,>`. \[Proposed\]
 - `>>` closes two nested argument lists: `List<List<Num>>`. The lexer splits it in type context (see Lexical structure).
 
 ### Type parameters and bounds
@@ -679,7 +680,7 @@ Fiber.scope { |s|
 
 let ch = Channel<Num>.new(8)
 ch.send(3)                                     // send(take v)
-let got = ch.recv()                            // Num?
+let got = ch.recv()                            // ?Num
 let g = lock.lock()                            // Guard<T>, unlocks on drop
 hits.fetchAdd(1, SeqCst)
 ```
@@ -756,15 +757,15 @@ protomember  = { attr } ( method | getter | setter | operator )  (* block option
 ### Types
 
 ```
-type         = primary { "?" }
+type         = [ "?" ] primary
 primary      = path [ typeargs ]
              | ( "Func" | "Block" ) "(" [ typelist ] ")" [ ":" type ]
              | "&" [ "mut" ] type
              | "Never" | "Self" | "_"
              | "(" type ")"
 path         = ident { "." ident }
-typeargs     = "<" typearg { "," typearg } ">"
-typearg      = type | integer
+typeargs     = "<" typearg { "," typearg } [ "," ] ">"
+typearg      = type | integer | string
 typelist     = type { "," type }
 ```
 
@@ -848,9 +849,9 @@ Several tokens mean different things by position. These rules, applied in the or
 | Token | Where | Reading |
 | --- | --- | --- |
 | `<` | in a type | always opens type arguments |
-| `<` | in an expression, after a name or `.name` | opens type arguments if a balanced `<...>` of type-like tokens follows and the next token is `(`, `.` or `{`; otherwise a comparison |
+| `<` | in an expression, after a name or `.name` | opens type arguments if a balanced `<...>` of type-like tokens follows and the next token is `(`, `.` or `{`; otherwise a comparison. Integer and string literals and `?` count as type-like |
 | `>>` | in a type argument list | two closing `>` tokens |
-| `?` | in a type | Option, only when attached to the type with no space before it |
+| `?` | at the start of a type | Option |
 | `?` | in an expression, no whitespace before it | propagation (L1) |
 | `?` | in an expression, whitespace before it | the conditional operator |
 | `{` | start of a statement | a block |
@@ -901,7 +902,7 @@ Two consequences are worth stating plainly:
 These are new. They were found while writing the grammar and are not in the language specification's list.
 
 1. **Sum types and matching.** The specification gives `Result<T, E>` the cases `Ok(value)` and `Err(error)`, but there is no `enum` keyword, no way to declare a user sum type, and no way to match on one. Options: add `enum` and `match`, or keep `Option` and `Result` as library classes consumed through `?`, `unwrap()` and `is`.
-2. **Const generic parameters.** `Array<U64, 8>` takes an integer argument, but a declaration has no syntax for a const parameter. A form such as `class Array<T, let N: USize>` would fix it.
+2. **Const generic parameters.** `Array<U64, 8>` takes an integer argument and `Tagged<"user">` takes a string, but a declaration has no syntax for a const parameter. A form such as `class Array<T, let N: USize>` would fix it, with `let Tag: String` for a string.
 3. **Literal suffixes.** Literals take their type from context, as specified. A suffix such as `42i64` or `1.5f` would help in places with no expected type. This ties to open question 6 in the language specification.
 4. **`if` as an expression.** Only `c ? a : b` yields a value today. An `if` expression would help closures and one-expression bodies.
 5. **Labeled `break` and `continue`.** Nested loops currently need a helper function or a flag.
@@ -910,5 +911,6 @@ These are new. They were found while writing the grammar and are not in the lang
 8. **Statement ends without a separator.** Two statements on one line with no `;` are accepted when the next token cannot continue the first. Requiring `;` would be stricter and simpler to parse.
 9. **Pointer member access.** `uart.status` auto-dereferences a `Ptr<Uart>` inside `unsafe`. The alternative is an explicit method such as `uart.get().status`.
 10. **Doc comments.** `///` and `//!` are reserved but have no defined markup. Choose Markdown, or leave it as plain text for now.
+11. **Object literal types.** A type such as `{ x: Num, y: String }` is not in the type grammar. In a type position it does not clash with a block or a map, but `{ x: 1 }` in an expression reads as a map, so a value of that type has no literal. A result type followed by a body block, as in `func f(): { x: Num } { ... }`, also needs a rule for where the type ends. Options: a structural constraint only, like a `protocol`; an object literal value with a rule that tells it from a map, such as a bare identifier before `:` meaning a field name; or no such type, using a `protocol` or a class.
 
 The open questions in the language specification (`take` marker, field declarations, `volatile` scope, protocol syntax and the rest) also change the grammar. Each one is a local edit to a single production, and none changes the overall shape.
