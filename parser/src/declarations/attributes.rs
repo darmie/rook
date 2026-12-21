@@ -1,4 +1,4 @@
-use crate::ast::{AttributeBody, AttributeLiteral};
+use crate::ast::{AttributeBody, AttributeLiteral, Expr};
 use crate::{Parser, ast::Attribute, lexer::Token};
 use rook_common::{Span, Spanned};
 use rook_diagnostics::Diagnostic;
@@ -43,7 +43,13 @@ impl Parser {
                     let num = parser.previous().text.clone();
                     let num_value = parser.parse_num(&num);
                     if let Some(val) = num_value {
-                        Some((AttributeLiteral::Num(val), parser.previous().span.clone()))
+                       match val.0 {
+                            Expr::Num(v) => Some((AttributeLiteral::Num(v), parser.previous().span.clone())),
+                            Expr::Integer(v) => Some((AttributeLiteral::Integer(v), parser.previous().span.clone())),
+                            _ => {
+                                None
+                            }
+                        }
                     } else {
                         let span = parser.prev_span();
                         parser.diagnostics.push(
@@ -98,7 +104,7 @@ impl Parser {
                     parser.diagnostics.push(
                             Diagnostic::error("Invalid value type for attribute")
                                 .with_label(span, "here")
-                                .with_note("Attribute values can only be one of: String, Num, Bool, List or an identity"),
+                                .with_note("Attribute values can only be one of: String, Num, Float, Bool, List or an identity"),
                         );
                     None
                 }
@@ -107,7 +113,7 @@ impl Parser {
                     parser.diagnostics.push(
                             Diagnostic::error("Expected value")
                                 .with_label(span, "here")
-                                .with_note("Attribute values can only be one of: String, Num, Bool, List or an identity"),
+                                .with_note("Attribute values can only be one of: String, Num, Float, Bool, List or an identity"),
                         );
                     None
                 }
@@ -529,13 +535,25 @@ mod attributes_test {
 
     #[test]
     fn test_value_number_forms_are_numbers() {
-        for number in [
-            "0", "7", "42", "1.5", "0.25", "1e3", "2.5E-2", "0x1F", "0Xff",
+        for (number, is_integer) in [
+            ("0", true),
+            ("7", true),
+            ("42", true),
+            ("1.5", false),
+            ("0.25", false),
+            ("1e3", false),
+            ("2.5E-2", false),
+            ("0x1F", true),
+            ("0Xff", true),
         ] {
             let source = format!("#align = {number}");
             let attribute = single(&source);
             let (literal, span) = value_of(&attribute);
-            assert!(matches!(literal, AttributeLiteral::Num(_)), "{number}");
+            if is_integer {
+                assert!(matches!(literal, AttributeLiteral::Integer(_)), "{number}");
+            } else {
+                assert!(matches!(literal, AttributeLiteral::Num(_)), "{number}");
+            }
             assert_eq!(text(&source, span), number);
             assert_eq!(attribute.span, 0..source.len());
         }
@@ -543,13 +561,14 @@ mod attributes_test {
 
     #[test]
     fn test_value_number_is_converted() {
-        for (number, expected) in [("64", 64.0), ("1.5", 1.5), ("0x1F", 31.0), ("1e3", 1000.0)] {
+        for (number, expected) in [
+            ("64", AttributeLiteral::Integer(64)),
+            ("1.5", AttributeLiteral::Num(1.5)),
+            ("0x1F", AttributeLiteral::Integer(31)),
+            ("1e3", AttributeLiteral::Num(1000.0)),
+        ] {
             let attribute = single(&format!("#align = {number}"));
-            assert_eq!(
-                value_of(&attribute).0,
-                AttributeLiteral::Num(expected),
-                "{number}"
-            );
+            assert_eq!(value_of(&attribute).0, expected, "{number}");
         }
     }
 
@@ -603,7 +622,7 @@ mod attributes_test {
         assert_eq!(parsed.attributes.len(), 1);
         assert!(matches!(
             value_of(&parsed.attributes[0].0).0,
-            AttributeLiteral::Num(_)
+            AttributeLiteral::Integer(_)
         ));
         assert_eq!(parsed.attributes[0].0.span, 0..6);
         assert_eq!(next_token(&parsed), Some(&Token::Number));
@@ -670,9 +689,9 @@ mod attributes_test {
         let attribute = single("#k = [1, 2.5, 0x10]");
         let items = list_of(&value_of(&attribute).0);
         assert_eq!(items.len(), 3);
-        assert_eq!(items[0].0, AttributeLiteral::Num(1.0));
+        assert_eq!(items[0].0, AttributeLiteral::Integer(1));
         assert_eq!(items[1].0, AttributeLiteral::Num(2.5));
-        assert_eq!(items[2].0, AttributeLiteral::Num(16.0));
+        assert_eq!(items[2].0, AttributeLiteral::Integer(16));
     }
 
     #[test]
@@ -698,7 +717,7 @@ mod attributes_test {
         assert_eq!(items.len(), 3);
         assert!(matches!(items[0].0, AttributeLiteral::Ident(_)));
         assert_eq!(items[1].0, AttributeLiteral::Str("b".to_string()));
-        assert_eq!(items[2].0, AttributeLiteral::Num(1.0));
+        assert_eq!(items[2].0, AttributeLiteral::Integer(1));
         assert_eq!(texts(source, items), ["a", "\"b\"", "1"]);
     }
 
@@ -833,7 +852,7 @@ mod attributes_test {
         assert_eq!(texts(source, list_of(&entries[0].1.0)), ["a", "b"]);
         assert_eq!(text(source, &entries[0].1.1), "[a, b]");
         assert_eq!(text(source, &entries[1].0.1), "n");
-        assert!(matches!(entries[1].1.0, AttributeLiteral::Num(_)));
+        assert!(matches!(entries[1].1.0, AttributeLiteral::Integer(_)));
         assert_eq!(attribute.span, 0..source.len());
     }
 
@@ -1008,7 +1027,7 @@ mod attributes_test {
         assert_eq!(text(source, &entries[0].1.1), "\"sum\"");
 
         assert_eq!(text(source, &entries[1].0.1), "example");
-        assert!(matches!(entries[1].1.0, AttributeLiteral::Num(_)));
+        assert!(matches!(entries[1].1.0, AttributeLiteral::Integer(_)));
         assert_eq!(text(source, &entries[1].1.1), "1");
     }
 
@@ -1022,7 +1041,7 @@ mod attributes_test {
         let entries = group_of(&attribute);
         assert_eq!(entries.len(), 1);
         assert_eq!(text(source, &entries[0].0.1), "a");
-        assert!(matches!(entries[0].1.0, AttributeLiteral::Num(_)));
+        assert!(matches!(entries[0].1.0, AttributeLiteral::Integer(_)));
         assert_eq!(text(source, &entries[0].1.1), "1");
     }
 
@@ -1033,7 +1052,7 @@ mod attributes_test {
         let entries = group_of(&attribute);
         assert_eq!(entries.len(), 5);
         assert_eq!(entries[0].1.0, AttributeLiteral::Str("x".to_string()));
-        assert!(matches!(entries[1].1.0, AttributeLiteral::Num(_)));
+        assert!(matches!(entries[1].1.0, AttributeLiteral::Integer(_)));
         assert_eq!(entries[2].1.0, AttributeLiteral::Bool(true));
         assert_eq!(entries[3].1.0, AttributeLiteral::Bool(false));
         assert!(matches!(entries[4].1.0, AttributeLiteral::Ident(_)));
@@ -1182,7 +1201,10 @@ mod attributes_test {
         let source = "#!threads = 4";
         let attribute = single(source);
         assert!(attribute.is_runtime);
-        assert!(matches!(value_of(&attribute).0, AttributeLiteral::Num(_)));
+        assert!(matches!(
+            value_of(&attribute).0,
+            AttributeLiteral::Integer(_)
+        ));
         assert_eq!(attribute.span, 0..source.len());
 
         let source = "#!limits(depth = 8, strict)";
@@ -1581,16 +1603,16 @@ mod attributes_test {
 
     #[test]
     fn test_attributes_without_a_declaration_do_not_panic() {
-        for source in [
-            "#a",
-            "#a\n",
-            "#a = 1\n\n",
-            "#g(a)\n#!b",
-            "#a\n5\nclass A {}",
+        for (source, limit) in [
+            ("#a", 1),
+            ("#a\n", 1),
+            ("#a = 1\n\n", 1),
+            ("#g(a)\n#!b", 1),
+            ("#a\n5\nclass A {}", 2),
         ] {
             let result = parse_all(source);
             assert!(
-                result.module.len() <= 1,
+                result.module.len() <= limit,
                 "{source:?}: {} statements",
                 result.module.len()
             );
@@ -1764,22 +1786,23 @@ mod attributes_test {
     fn literal_index(literal: &AttributeLiteral) -> usize {
         match literal {
             AttributeLiteral::Num(_) => 0,
-            AttributeLiteral::Str(_) => 1,
-            AttributeLiteral::Bool(_) => 2,
-            AttributeLiteral::List(_) => 3,
-            AttributeLiteral::Null => 4,
-            AttributeLiteral::Ident(_) => 5,
+            AttributeLiteral::Integer(_) => 1,
+            AttributeLiteral::Str(_) => 2,
+            AttributeLiteral::Bool(_) => 3,
+            AttributeLiteral::List(_) => 4,
+            AttributeLiteral::Null => 5,
+            AttributeLiteral::Ident(_) => 6,
         }
     }
 
     #[test]
     fn test_parser_produces_every_attribute_body_and_literal_kind() {
-        let source = "#f\n#n = 1\n#s = \"x\"\n#b = true\n#i = id\n#arr = [a, \"b\", 1]\n#g(k, a = 1, b = \"x\", c = false, d = id, arr = [a, \"b\", 1])\n";
+        let source = "#f\n#n = 1\n#d = 2.5\n#s = \"x\"\n#b = true\n#i = id\n#arr = [a, \"b\", 1]\n#g(k, a = 1, b = \"x\", c = false, d = id, arr = [a, \"b\", 1])\n";
         let parsed = parse_attrs(source);
         assert!(parsed.diagnostics.is_empty());
 
         let mut bodies = [false; 3];
-        let mut literals = [false; 6];
+        let mut literals = [false; 7];
         for (attribute, _) in &parsed.attributes {
             bodies[body_index(&attribute.body)] = true;
             match &attribute.body {
@@ -1793,6 +1816,6 @@ mod attributes_test {
             }
         }
         assert_eq!(bodies, [true; 3]);
-        assert_eq!(literals, [true; 6]);
+        assert_eq!(literals, [true; 7]);
     }
 }

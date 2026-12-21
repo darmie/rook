@@ -153,12 +153,28 @@ pub enum Token {
     True,
     #[token("var")]
     Var,
+    #[token("let")]
+    Let,
     #[token("while")]
     While,
-
+    #[token("take")]
+    Take,
+    #[token("mut")]
+    Mut,
+    #[token("view")]
+    View,
     #[token("func")]
     Function,
-
+    #[token("Func")]
+    FuncType,
+    #[token("Block")]
+    Block,
+    #[token("Never")]
+    Never,
+    #[token("Self")]
+    SelfType,
+    #[token("deinit")]
+    Deinit,
     // -- Literals
     /// Number: integer, float, hex, scientific notation.
     #[allow(clippy::duplicated_attributes)]
@@ -1270,7 +1286,7 @@ This is a raw string literal
                 Token::LeftParen,
                 Token::RightParen,
                 Token::Colon,
-                Token::Ident,
+                Token::Never,
                 Token::LeftBrace,
                 Token::RightBrace,
             ]
@@ -1291,7 +1307,7 @@ This is a raw string literal
                 Token::LeftParen,
                 Token::RightParen,
                 Token::Colon,
-                Token::Ident,
+                Token::Never,
                 Token::LeftBrace,
                 Token::RightBrace,
             ]

@@ -2,6 +2,7 @@
 
 use crate::SymbolId;
 
+#[derive(Debug)]
 pub struct Interner {}
 
 impl Interner {

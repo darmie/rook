@@ -94,7 +94,9 @@ impl Parser {
 mod class_decl_test {
     use crate::Parser;
     use crate::ast::Stmt;
-    use crate::parser_tests::{arg_spans, assert_clean, class_decls, messages, parent_of, parse};
+    use crate::parser_tests::{
+        arg_spans, assert_clean, class_decls, messages, module_texts, parent_of, parse,
+    };
     use rook_common::interner::Interner;
 
     // ---- Class declarations ----
@@ -408,11 +410,12 @@ mod class_decl_test {
 
     #[test]
     fn test_missing_superclass_name() {
-        for source in [
-            "class Dog is {}",
-            "class Dog is 42 {}",
-            "class Dog is \"A\" {}",
-            "class Dog is class Animal {}",
+        // The `Animal` after a rejected `class` is an expression statement.
+        for (source, texts) in [
+            ("class Dog is {}", vec![]),
+            ("class Dog is 42 {}", vec![]),
+            ("class Dog is \"A\" {}", vec![]),
+            ("class Dog is class Animal {}", vec!["Animal"]),
         ] {
             let result = parse(source);
             assert_eq!(
@@ -420,7 +423,7 @@ mod class_decl_test {
                 vec!["expected superclass name"],
                 "{source}"
             );
-            assert!(result.module.is_empty(), "{source}");
+            assert_eq!(module_texts(source, &result), texts, "{source}");
         }
         let result = parse("class Dog is {}");
         assert_eq!(result.diagnostics[0].labels[0].span, 13..14);
@@ -538,5 +541,61 @@ mod class_decl_test {
         assert_eq!(messages(&result)[0], "expected '{' after class name");
         assert_eq!(result.diagnostics[0].labels[0].span, 8..13);
         assert_eq!(class_decls(&result).len(), 2);
+    }
+
+    // ---- Spans of classes that end in an error ----
+
+    // A class that ends at a missing `{` or `}` ends after the newlines the
+    // parser skipped looking for it.
+    #[test]
+    fn test_class_span_includes_the_newlines_skipped_before_a_missing_brace() {
+        for (source, expected) in [
+            ("class A\nclass B {}", vec!["class A\n", "class B {}"]),
+            (
+                "class A\n\n\nclass B {}",
+                vec!["class A\n\n\n", "class B {}"],
+            ),
+            ("class A {\nclass B {}", vec!["class A {\n", "class B {}"]),
+            ("class A<K>\nclass B {}", vec!["class A<K>\n", "class B {}"]),
+            (
+                "class A is B\nclass C {}",
+                vec!["class A is B\n", "class C {}"],
+            ),
+            (
+                "class A<K> is B<T>\nclass C {}",
+                vec!["class A<K> is B<T>\n", "class C {}"],
+            ),
+            ("class A<K\nclass B {}", vec!["class A<K\n", "class B {}"]),
+            (
+                "class A is B<T\nclass C {}",
+                vec!["class A is B<T\n", "class C {}"],
+            ),
+            (
+                "foreign class A\nclass B {}",
+                vec!["foreign class A\n", "class B {}"],
+            ),
+            ("class A\n", vec!["class A\n"]),
+            ("class A\n\n", vec!["class A\n\n"]),
+            ("class A {\n", vec!["class A {\n"]),
+            ("class A {\n\n", vec!["class A {\n\n"]),
+        ] {
+            let result = parse(source);
+            assert_eq!(module_texts(source, &result), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_class_span_stops_at_its_last_token_when_no_newline_was_skipped() {
+        for (source, expected) in [
+            ("class A {", vec!["class A {"]),
+            ("class A<K {}", vec!["class A<K {}"]),
+            (
+                "class A {} x\nclass B {}",
+                vec!["class A {}", "x", "class B {}"],
+            ),
+        ] {
+            let result = parse(source);
+            assert_eq!(module_texts(source, &result), expected, "{source:?}");
+        }
     }
 }

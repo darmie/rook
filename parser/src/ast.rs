@@ -70,7 +70,8 @@ pub enum MethodOps {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     // Number literals
-    Num(f64),
+    Num(f64), // 2.5, 1.0, 1e3
+    Integer(u64),  // 42, 0x1F, 0xFFFFFFFFFFFFFFFF
     Int(i32),
     Int8(i8),
     Int16(i16),
@@ -214,14 +215,14 @@ pub struct ClassDecl {
     pub parent: Option<Spanned<SuperClassDecl>>, // super class
     pub is_foreign: bool,
     pub methods: Vec<Spanned<Method>>,
-    pub type_args: Vec<Spanned<SymbolId>>,   // List<T>
+    pub type_args: Vec<Spanned<Type>>,   // List<T>
     pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SuperClassDecl {
     pub name: Spanned<SymbolId>,
-    pub type_args: Vec<Spanned<SymbolId>>, // List<T>
+    pub type_args: Vec<Spanned<Type>>, // List<T>
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -230,12 +231,13 @@ pub struct Method {
     pub signature: MethodSig,
     pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
     pub body: Option<Spanned<Stmt>>,
+    pub ret: Option<Spanned<Type>>,
     pub is_public: bool,
     pub is_static: bool,
     pub is_foreign: bool,
     pub is_unsafe: bool,
     pub volatile: bool,
-    pub type_args: Vec<Spanned<SymbolId>>, // `System.run<Entity>()`
+    pub type_args: Vec<Spanned<Type>>, // `System.run<Entity>()`
     pub mutable: bool,                     // `mut append(b: UInt8) { _bytes.add(b) }`
     pub take: bool,                        // `take finish(): List<UInt8> { _bytes }`
 }
@@ -279,8 +281,8 @@ pub enum MethodSig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parameter {
-    pub name: Spanned<SymbolId>,               // names are interned
-    pub param_type: Option<Spanned<SymbolId>>, // `(x: Entity)`
+    pub name: Spanned<SymbolId>,           // names are interned
+    pub param_type: Option<Spanned<Type>>, // `(x: Entity)`
     pub mutable: bool,
     pub optional: bool, //  `(x?: Entity)`
 }
@@ -308,6 +310,7 @@ pub enum AttributeBody {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttributeLiteral {
     Num(f64),
+    Integer(u64),
     Str(String),
     Bool(bool),
     List(Vec<Spanned<AttributeLiteral>>),
@@ -323,10 +326,69 @@ pub struct ImportName {
     pub alias: Option<Spanned<SymbolId>>,
 }
 
+/// Anonymous structure field
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnonField {
+    pub name: Spanned<SymbolId>,
+    pub optional: bool,
+    pub type_hint: Spanned<Type>,
+    /// Declared `func f():T;`, which a class method satisfies, rather
+    /// than `var f:Func():T`.
+    pub is_method: bool,
+}
+
+// Type expressions
+#[derive(Debug, Clone, PartialEq)]
+pub enum Type {
+    /// Simple path: `Int`, `String`
+    /// or
+    /// ```text
+    /// import "geometry" as geo
+    /// geo.Path
+    /// ```
+    Path {
+        path: Vec<Spanned<SymbolId>>,
+        params: Vec<Spanned<Type>>,
+    },
+
+    /// Function type: `Func(String):Num`
+    Function {
+        params: Vec<Spanned<Type>>,
+        ret: Option<Box<Spanned<Type>>>,
+        is_block: bool, // for non-escaping closures: `Block(Num): T`
+    },
+
+    /// Object literal type: `{ x:Int, y:String }`
+    Anonymous(Vec<Spanned<AnonField>>),
+
+    /// Optional type: `Int?`
+    Optional(Box<Spanned<Type>>),
+
+    /// A named function-type argument: the `a:Int` of `Func(a:Int)`.
+    Named {
+        name: Spanned<SymbolId>,
+        inner: Box<Spanned<Type>>,
+    },
+
+    /// An immutable reference: `&T`
+    Ref(Box<Spanned<Type>>),
+
+    /// A mutable ref: &mut T
+    RefMut(Box<Spanned<Type>>),
+
+    Never,
+    /// A `Self` type typically used in a class to refer to the instance of the class
+    /// `Self` or `Self<T>`
+    TypeSelf(Vec<Spanned<Type>>),
+
+    /// A constant standing in a type position: the `12` of `X<"foo", 12>`,
+    Const(Box<Spanned<Expr>>),
+}
+
 /// Statements
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
-    Expr(Expr),
+    Expr(Spanned<Expr>),
 
     /// Block statement: `{ stmts }`
     Block(Vec<Spanned<Stmt>>),
@@ -337,6 +399,7 @@ pub enum Stmt {
         name: Spanned<SymbolId>,
         initializer: Option<Spanned<Expr>>,
         attributes: Vec<Spanned<Attribute>>,
+        type_hint: Option<Spanned<Type>>,
         mutable: bool,
         is_public: bool, // module-level visibility. immutables can't be exported.
     },
@@ -445,6 +508,7 @@ mod ast_tests {
             type_args: vec![],
             mutable: false,
             take: false,
+            ret: None,
         }
     }
 
@@ -466,6 +530,7 @@ mod ast_tests {
             attributes: vec![],
             mutable: true,
             is_public: false,
+            type_hint: None,
         }
     }
 
@@ -495,6 +560,7 @@ mod ast_tests {
     fn every_expr() -> Vec<Expr> {
         vec![
             Expr::Num(1.5),
+            Expr::Integer(1),
             Expr::Int(1),
             Expr::Int8(1),
             Expr::Int16(1),
@@ -592,47 +658,48 @@ mod ast_tests {
     fn expr_index(e: &Expr) -> usize {
         match e {
             Expr::Num(_) => 0,
-            Expr::Int(_) => 1,
-            Expr::Int8(_) => 2,
-            Expr::Int16(_) => 3,
-            Expr::Int64(_) => 4,
-            Expr::UInt(_) => 5,
-            Expr::UInt8(_) => 6,
-            Expr::UInt16(_) => 7,
-            Expr::UInt64(_) => 8,
-            Expr::Float(_) => 9,
-            Expr::Str(_) => 10,
-            Expr::Interpolation(_) => 11,
-            Expr::Bool(_) => 12,
-            Expr::Null => 13,
-            Expr::This => 14,
-            Expr::Ident(_) => 15,
-            Expr::Field(_) => 16,
-            Expr::StaticField(_) => 17,
-            Expr::UnaryOp { .. } => 18,
-            Expr::BinaryOp { .. } => 19,
-            Expr::LogicalOp { .. } => 20,
-            Expr::Is { .. } => 21,
-            Expr::Assign { .. } => 22,
-            Expr::CompoundAssign { .. } => 23,
-            Expr::Call { .. } => 24,
-            Expr::SuperCall { .. } => 25,
-            Expr::Subscript { .. } => 26,
-            Expr::SubscriptSet { .. } => 27,
-            Expr::FieldSet { .. } => 28,
-            Expr::Conditional { .. } => 29,
-            Expr::ListLiteral(_) => 30,
-            Expr::MapLiteral(_) => 31,
-            Expr::Range { .. } => 32,
-            Expr::Closure { .. } => 33,
-            Expr::Move { .. } => 34,
-            Expr::Unsafe(_) => 35,
+            Expr::Integer(_) => 1,
+            Expr::Int(_) => 2,
+            Expr::Int8(_) => 3,
+            Expr::Int16(_) => 4,
+            Expr::Int64(_) => 5,
+            Expr::UInt(_) => 6,
+            Expr::UInt8(_) => 7,
+            Expr::UInt16(_) => 8,
+            Expr::UInt64(_) => 9,
+            Expr::Float(_) => 10,
+            Expr::Str(_) => 11,
+            Expr::Interpolation(_) => 12,
+            Expr::Bool(_) => 13,
+            Expr::Null => 14,
+            Expr::This => 15,
+            Expr::Ident(_) => 16,
+            Expr::Field(_) => 17,
+            Expr::StaticField(_) => 18,
+            Expr::UnaryOp { .. } => 19,
+            Expr::BinaryOp { .. } => 20,
+            Expr::LogicalOp { .. } => 21,
+            Expr::Is { .. } => 22,
+            Expr::Assign { .. } => 23,
+            Expr::CompoundAssign { .. } => 24,
+            Expr::Call { .. } => 25,
+            Expr::SuperCall { .. } => 26,
+            Expr::Subscript { .. } => 27,
+            Expr::SubscriptSet { .. } => 28,
+            Expr::FieldSet { .. } => 29,
+            Expr::Conditional { .. } => 30,
+            Expr::ListLiteral(_) => 31,
+            Expr::MapLiteral(_) => 32,
+            Expr::Range { .. } => 33,
+            Expr::Closure { .. } => 34,
+            Expr::Move { .. } => 35,
+            Expr::Unsafe(_) => 36,
         }
     }
 
     fn every_stmt() -> Vec<Stmt> {
         vec![
-            Stmt::Expr(Expr::Null),
+            Stmt::Expr(sp(Expr::Null)),
             Stmt::Block(vec![]),
             var(1),
             Stmt::Class(class(1)),
@@ -874,6 +941,7 @@ mod ast_tests {
             Expr::UInt16(7),
             Expr::UInt64(7),
             Expr::Num(7.0),
+            Expr::Integer(7),
             Expr::Float(7.0),
         ]);
     }
@@ -1237,7 +1305,7 @@ mod ast_tests {
     fn parameter_flags_and_types_matter() {
         let base = param(1).0;
         let typed = Parameter {
-            param_type: Some(sp(sym(9))),
+            param_type: Some(sp(Type::Never)),
             ..param(1).0
         };
         let optional = Parameter {
@@ -1322,7 +1390,7 @@ mod ast_tests {
                 ..method(1)
             },
             Method {
-                type_args: vec![sp(sym(7))],
+                type_args: vec![sp(Type::TypeSelf(vec![]))],
                 ..method(1)
             },
             Method {
@@ -1358,7 +1426,7 @@ mod ast_tests {
                 ..class(1)
             },
             ClassDecl {
-                type_args: vec![sp(sym(3))],
+                type_args: vec![sp(Type::TypeSelf(vec![]))],
                 ..class(1)
             },
             ClassDecl {
@@ -1400,6 +1468,7 @@ mod ast_tests {
             AttributeBody::Flag,
             value(AttributeLiteral::Num(1.0)),
             value(AttributeLiteral::Num(2.0)),
+            value(AttributeLiteral::Integer(1)),
             value(AttributeLiteral::Str("1".into())),
             value(AttributeLiteral::Bool(true)),
             value(AttributeLiteral::Null),
@@ -1421,6 +1490,7 @@ mod ast_tests {
     fn attribute_literal_variants_are_distinct() {
         assert_all_distinct(&[
             AttributeLiteral::Num(0.0),
+            AttributeLiteral::Integer(0),
             AttributeLiteral::Str(String::new()),
             AttributeLiteral::Bool(false),
             AttributeLiteral::Null,

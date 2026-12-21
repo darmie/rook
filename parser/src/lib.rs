@@ -8,9 +8,12 @@ use crate::{
 
 pub mod ast;
 mod declarations;
-mod num;
+mod expressions;
 mod lexer;
+mod num;
+mod type_expressions;
 
+#[derive(Debug)]
 pub struct ParserResult {
     pub module: Module,
     pub docs: Vec<Docs>,
@@ -187,16 +190,26 @@ impl Parser {
 
         match self.peek()? {
             Token::Class | Token::Foreign => self.class_decl(start, attributes),
-
-            _ => None,
+            Token::Var => self.var_decl(start, attributes),
+            _ => {
+                let exp = self.parse_expression();
+                if exp.is_some() && !attributes.is_empty() {
+                    self.diagnostics.push(Diagnostic::warning("Attributes can only be specified before a class, method, field or function").with_label(attributes.last().unwrap().1.clone(), "here").with_note("This attribute will be dropped"));
+                    return Some((Stmt::Expr(exp.unwrap()), self.prev_span()));
+                } else if !attributes.is_empty() {
+                    self.diagnostics.push(Diagnostic::error("Attributes can only be specified before a class, method, field or function").with_label(attributes.last().unwrap().1.clone(), "here"));
+                } else if exp.is_some() {
+                    return Some((Stmt::Expr(exp.unwrap()), self.prev_span()));
+                }
+                None
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod parser_tests {
-    use crate::ast::{AttributeBody, AttributeLiteral, ClassDecl, Stmt};
-    use rook_common::SymbolId;
+    use crate::ast::{AttributeBody, AttributeLiteral, ClassDecl, Stmt, Type};
 
     use super::*;
 
@@ -237,8 +250,16 @@ mod parser_tests {
         &decl.parent.as_ref().expect("class has a superclass").0
     }
 
-    pub(crate) fn arg_spans(args: &[Spanned<SymbolId>]) -> Vec<Span> {
+    pub(crate) fn arg_spans(args: &[Spanned<Type>]) -> Vec<Span> {
         args.iter().map(|(_, s)| s.clone()).collect()
+    }
+
+    pub(crate) fn module_texts<'a>(source: &'a str, result: &ParserResult) -> Vec<&'a str> {
+        result
+            .module
+            .iter()
+            .map(|(_, span)| &source[span.clone()])
+            .collect()
     }
 
     // ---- Empty and trivial modules ----
@@ -326,6 +347,9 @@ mod parser_tests {
     const ATTRIBUTE_NAME_ERROR: &str = "expected attribute name or key after `#`";
     const ATTRIBUTE_VALUE_ERROR: &str = "Invalid value type for attribute";
     const ATTRIBUTE_GROUP_ERROR: &str = "Expected ')' to close attribute group";
+    const LIST_ERROR: &str = "Expected ']' to close list literal";
+    const ORPHAN_ATTRIBUTE_ERROR: &str =
+        "Attributes can only be specified before a class, method, field or function";
 
     fn attribute_names<'a>(source: &'a str, class: &ClassDecl) -> Vec<&'a str> {
         class
@@ -339,16 +363,8 @@ mod parser_tests {
         &source[class.name.1.clone()]
     }
 
-    fn type_arg_texts<'a>(source: &'a str, args: &[Spanned<SymbolId>]) -> Vec<&'a str> {
+    fn type_arg_texts<'a>(source: &'a str, args: &[Spanned<Type>]) -> Vec<&'a str> {
         args.iter().map(|(_, span)| &source[span.clone()]).collect()
-    }
-
-    fn module_texts<'a>(source: &'a str, result: &ParserResult) -> Vec<&'a str> {
-        result
-            .module
-            .iter()
-            .map(|(_, span)| &source[span.clone()])
-            .collect()
     }
 
     fn label_text<'a>(source: &'a str, result: &ParserResult, index: usize) -> &'a str {
@@ -478,7 +494,7 @@ mod parser_tests {
         assert_eq!(attribute_names(source, decl), ["link", "align"]);
         let expected = [
             AttributeLiteral::Str("c".to_string()),
-            AttributeLiteral::Num(64.0),
+            AttributeLiteral::Integer(64),
         ];
         for ((attribute, _), expected) in decl.attributes.iter().zip(expected) {
             let AttributeBody::Value((literal, _)) = &attribute.body else {
@@ -797,7 +813,6 @@ mod parser_tests {
             ("#a\nclass A {", "expected '}' after class body", ""),
             ("#a\nclass A<K {}", "expected '>'", "{"),
             ("#a\nclass A<K V> {}", "expected '>'", "V"),
-            ("#a\nclass A<K,> {}", "expected type argument", ">"),
             ("#a\nclass A<> {}", "expected type argument", ">"),
             ("#a\nclass A is B<T {}", "expected '>'", "{"),
         ] {
@@ -850,8 +865,10 @@ mod parser_tests {
         assert_eq!(label_text(source, &result, 0), "{");
     }
 
+    // The stray `b` left by the broken group takes the attributes, so the
+    // orphan diagnostic points back at `g(a`, before the group diagnostic.
     #[test]
-    fn test_diagnostics_across_attributes_and_classes_come_in_source_order() {
+    fn test_diagnostics_across_attributes_and_classes_come_in_parse_order() {
         let source = "#\nclass {}\n#g(a b)\nclass C<K {}";
         let result = parse(source);
         assert_eq!(
@@ -860,17 +877,12 @@ mod parser_tests {
                 ATTRIBUTE_NAME_ERROR,
                 "expected class name",
                 ATTRIBUTE_GROUP_ERROR,
+                ORPHAN_ATTRIBUTE_ERROR,
                 "expected '>'",
             ]
         );
-        let labels: Vec<&str> = (0..4).map(|i| label_text(source, &result, i)).collect();
-        assert_eq!(labels, ["class", "{", "b", "{"]);
-        let starts: Vec<usize> = result
-            .diagnostics
-            .iter()
-            .map(|d| d.labels[0].span.start)
-            .collect();
-        assert!(starts.windows(2).all(|w| w[0] <= w[1]), "{starts:?}");
+        let labels: Vec<&str> = (0..5).map(|i| label_text(source, &result, i)).collect();
+        assert_eq!(labels, ["class", "{", "b", "g(a", "{"]);
 
         let decls = class_decls(&result);
         assert_eq!(decls.len(), 1);
@@ -880,17 +892,17 @@ mod parser_tests {
 
     #[test]
     fn test_attributes_before_a_non_declaration_do_not_reach_a_later_class() {
-        for source in [
-            "#a\n5\nclass A {}",
-            "#a\nvar x\nclass A {}",
-            "#a\n}\nclass A {}",
-            "#a\n{\nclass A {}",
+        // A number is an expression statement, so it stays in the module.
+        for (source, texts) in [
+            ("#a\n5\nclass A {}", vec!["5", "class A {}"]),
+            ("#a\n}\nclass A {}", vec!["class A {}"]),
+            ("#a\n{\nclass A {}", vec!["class A {}"]),
         ] {
             let result = parse(source);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
-            assert_eq!(module_texts(source, &result), ["class A {}"], "{source:?}");
+            assert_eq!(module_texts(source, &result), texts, "{source:?}");
         }
     }
 
@@ -1062,6 +1074,355 @@ mod parser_tests {
             if let Some(suffix) = RICH_MODULE.get(start..) {
                 assert_module_invariants(suffix, &parse(suffix));
             }
+        }
+    }
+
+    // ---- Dropped and surviving attributes ----
+    //
+    // An attribute run reaches a class only when the token after the run starts
+    // a class. Any other token drops the whole run. The parser reports the drop
+    // unless the run ends the input or the next token can start a member or a
+    // statement: an identifier, `func`, `volatile`, `take` or `mut`.
+
+    fn body_shape(body: &AttributeBody) -> String {
+        match body {
+            AttributeBody::Flag => "flag".to_string(),
+            AttributeBody::Value((AttributeLiteral::List(items), _)) => {
+                format!("list({})", items.len())
+            }
+            AttributeBody::Value(_) => "value".to_string(),
+            AttributeBody::Group(entries) => format!("group({})", entries.len()),
+        }
+    }
+
+    /// Expects `message` first and exactly one class named `A`, and returns
+    /// the attribute names that class received.
+    fn attribute_names_of_the_only_class<'a>(source: &'a str, message: &str) -> Vec<&'a str> {
+        let result = parse(source);
+        assert_eq!(messages(&result)[0], message, "{source:?}");
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 1, "{source:?}");
+        assert_eq!(name_text(source, decls[0]), "A", "{source:?}");
+        attribute_names(source, decls[0])
+    }
+
+    #[test]
+    fn test_attributes_before_a_non_declaration_are_dropped_with_a_diagnostic() {
+        for source in [
+            "#a\n5\nclass A {}",
+            "#a\n}\nclass A {}",
+            "#a\n{\nclass A {}",
+            "#a\n\"s\"\nclass A {}",
+            "#a\n)\nclass A {}",
+            "#a\n<\nclass A {}",
+            "#a\nis\nclass A {}",
+            "#a\nelse\nclass A {}",
+            "#a\n[1]\nclass A {}",
+            "#a\n#!b\n5\nclass A {}",
+            "#g(x)\n5\nclass A {}",
+            "#a 5 class A {}",
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert!(decls[0].attributes.is_empty(), "{source:?}");
+        }
+    }
+
+    // Neither an identifier nor a member keyword owns the run, so the run is
+    // dropped with a diagnostic and the class after it keeps no attributes.
+    #[test]
+    fn test_attributes_before_an_identifier_or_member_keyword_are_dropped_with_a_diagnostic() {
+        for source in [
+            "#a\nfoo\nclass A {}",
+            "#a\nmut x\nclass A {}",
+            "#a\ntake\nclass A {}",
+            "#a\nvolatile\nclass A {}",
+            "#a\nfunc f\nclass A {}",
+            "#a x\nclass A {}",
+            "#g(a) x\nclass A {}",
+            "#a\n#b = 1 x\nclass A {}",
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert!(decls[0].attributes.is_empty(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_attributes_before_a_non_declaration_at_the_end_of_input_get_a_diagnostic() {
+        for source in ["#a\n5", "#a\n\n\n5", "#g(x, y = 2)\n5"] {
+            let result = parse(source);
+            assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
+            assert_eq!(module_texts(source, &result), ["5"], "{source:?}");
+        }
+    }
+
+    // A run with no declaration or statement after it gets no diagnostic.
+    #[test]
+    fn test_attributes_at_the_end_of_input_are_dropped_without_a_diagnostic() {
+        for source in ["#a", "#a\n#b\n", "#g(x, y = 2)", "#a\n= 1"] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert!(result.module.is_empty(), "{source:?}");
+        }
+
+        let result = parse("class A {}\n#a");
+        assert_clean(&result);
+        assert_eq!(class_decls(&result).len(), 1);
+    }
+
+    // An identifier is a statement and `mut` is not, but neither owns the run.
+    #[test]
+    fn test_attributes_before_an_identifier_or_keyword_at_the_end_of_input_get_a_diagnostic() {
+        for (source, texts) in [("#a\nfoo", vec!["foo"]), ("#a\nmut", vec![])] {
+            let result = parse(source);
+            assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
+            assert_eq!(module_texts(source, &result), texts, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_text_after_an_attribute_drops_the_run_with_a_diagnostic() {
+        for source in [
+            "#b = 1 \"s\"\nclass A {}",
+            "#b = 1, 2\nclass A {}",
+            "#a = [1] 2\nclass A {}",
+            "#a\n#b = 1 2\nclass A {}",
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert!(decls[0].attributes.is_empty(), "{source:?}");
+        }
+    }
+
+    // The label covers the last attribute of the run, without its `#`.
+    #[test]
+    fn test_the_orphan_diagnostic_points_at_the_last_attribute() {
+        for (source, label) in [
+            ("#a\n5", "a"),
+            ("#!b\n5", "b"),
+            ("#a\n#b\n5", "b"),
+            ("#a\n#!b\n5", "b"),
+            ("#a = 1\n\n5", "1"),
+            ("#a = \"s\"\n5", "\"s\""),
+            ("#a = [1, 2]\n5", "[1, 2]"),
+            ("#g(x)\n5", "g(x)"),
+            ("#g(x, y = 2)\n5", "g(x, y = 2)"),
+            ("#a\n#b = 1 2\nclass A {}", "1"),
+        ] {
+            let result = parse(source);
+            let labels: Vec<_> = result
+                .diagnostics
+                .iter()
+                .map(|d| &source[d.labels[0].span.clone()])
+                .collect();
+            assert_eq!(labels, [label], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_each_dropped_run_gets_its_own_diagnostic() {
+        let source = "#a\n5\n#b\n6\nclass A {}";
+        let result = parse(source);
+        assert_eq!(
+            messages(&result),
+            [ORPHAN_ATTRIBUTE_ERROR, ORPHAN_ATTRIBUTE_ERROR]
+        );
+        let labels: Vec<_> = result
+            .diagnostics
+            .iter()
+            .map(|d| &source[d.labels[0].span.clone()])
+            .collect();
+        assert_eq!(labels, ["a", "b"]);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 1);
+        assert!(decls[0].attributes.is_empty());
+    }
+
+    #[test]
+    fn test_a_dropped_run_does_not_affect_later_classes() {
+        let source = "#a\n#b = 1 2\nclass A {}\n#c\nclass B {}";
+        let result = parse(source);
+        assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR]);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 2);
+        assert!(decls[0].attributes.is_empty());
+        assert_eq!(attribute_names(source, decls[1]), ["c"]);
+    }
+
+    #[test]
+    fn test_a_newline_may_separate_an_attribute_name_from_its_value_or_group() {
+        for (source, shape) in [
+            ("#a\n= 1\nclass A {}", "value"),
+            ("#a\n\n\n= 1\nclass A {}", "value"),
+            ("#a\n(x)\nclass A {}", "group(1)"),
+            ("#a\n(x, y = 1)\nclass A {}", "group(2)"),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert_eq!(attribute_names(source, decls[0]), ["a"], "{source:?}");
+            assert_eq!(
+                body_shape(&decls[0].attributes[0].0.body),
+                shape,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_an_equals_sign_on_the_next_line_still_needs_a_value() {
+        let source = "#a\n=\nclass A {}";
+        assert_eq!(
+            attribute_names_of_the_only_class(source, ATTRIBUTE_VALUE_ERROR),
+            ["a"]
+        );
+    }
+
+    #[test]
+    fn test_earlier_attributes_survive_an_error_that_leaves_a_class_next() {
+        for (source, message, names) in [
+            ("#a\n#\nclass A {}", ATTRIBUTE_NAME_ERROR, vec!["a"]),
+            (
+                "#a\n#\n#c\nclass A {}",
+                ATTRIBUTE_NAME_ERROR,
+                vec!["a", "c"],
+            ),
+            ("#\n#c\nclass A {}", ATTRIBUTE_NAME_ERROR, vec!["c"]),
+            (
+                "#a\n#b =\nclass A {}",
+                ATTRIBUTE_VALUE_ERROR,
+                vec!["a", "b"],
+            ),
+            (
+                "#a\n#g(a = )\nclass A {}",
+                ATTRIBUTE_VALUE_ERROR,
+                vec!["a", "g"],
+            ),
+            (
+                "#a\n#b = (\nclass A {}",
+                ATTRIBUTE_VALUE_ERROR,
+                vec!["a", "b"],
+            ),
+            ("#a\n#b = [1\nclass A {}", LIST_ERROR, vec!["a", "b"]),
+            (
+                "#a\n#g(a = 1\nclass A {}",
+                ATTRIBUTE_GROUP_ERROR,
+                vec!["a", "g"],
+            ),
+            ("#a\n#g(\nclass A {}", ATTRIBUTE_GROUP_ERROR, vec!["a", "g"]),
+            (
+                "#a\n#g(a\nclass A {}",
+                ATTRIBUTE_GROUP_ERROR,
+                vec!["a", "g"],
+            ),
+        ] {
+            assert_eq!(
+                attribute_names_of_the_only_class(source, message),
+                names,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_earlier_attributes_are_dropped_by_an_error_that_leaves_another_token_next() {
+        for (source, message) in [
+            ("#a\n#g(a b)\nclass A {}", ATTRIBUTE_GROUP_ERROR),
+            ("#a\n#g(= 1)\nclass A {}", ATTRIBUTE_GROUP_ERROR),
+            ("#a\n#b\n#g(a b)\nclass A {}", ATTRIBUTE_GROUP_ERROR),
+            ("#a\n#1\nclass A {}", ATTRIBUTE_NAME_ERROR),
+            ("#a\n#=\nclass A {}", ATTRIBUTE_NAME_ERROR),
+            ("#a\n#b = \"%(x)\"\nclass A {}", ATTRIBUTE_VALUE_ERROR),
+        ] {
+            assert!(
+                attribute_names_of_the_only_class(source, message).is_empty(),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_attributes_after_a_dropped_run_still_reach_the_class() {
+        for source in ["#a\n#g(a b)\n#c\nclass A {}", "#g(a b)\n#c\nclass A {}"] {
+            assert_eq!(
+                attribute_names_of_the_only_class(source, ATTRIBUTE_GROUP_ERROR),
+                ["c"],
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_a_broken_attribute_that_survives_keeps_only_what_was_parsed() {
+        for (source, shape) in [
+            ("#b =\nclass A {}", "flag"),
+            ("#b = (\nclass A {}", "group(0)"),
+            ("#b = [1\nclass A {}", "list(1)"),
+            ("#g(a = )\nclass A {}", "group(0)"),
+            ("#g(a = 1\nclass A {}", "group(1)"),
+            ("#g(\nclass A {}", "group(0)"),
+            ("#g(a\nclass A {}", "group(1)"),
+        ] {
+            let result = parse(source);
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert_eq!(decls[0].attributes.len(), 1, "{source:?}");
+            assert_eq!(
+                body_shape(&decls[0].attributes[0].0.body),
+                shape,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_a_class_keyword_as_an_attribute_value_swallows_the_next_class() {
+        for source in ["#b = class\nclass A {}", "#a\n#b = class\nclass A {}"] {
+            let result = parse(source);
+            assert_eq!(
+                messages(&result),
+                vec![ATTRIBUTE_VALUE_ERROR, "expected class name"],
+                "{source:?}"
+            );
+            assert_eq!(module_texts(source, &result), ["A"], "{source:?}");
+        }
+
+        let source = "#a\n#b = foreign\nclass A {}";
+        let result = parse(source);
+        assert_eq!(messages(&result)[0], ATTRIBUTE_VALUE_ERROR);
+        assert_eq!(module_texts(source, &result), ["A"]);
+    }
+
+    // A class that ends at a missing `{` or `}` ends after the newlines the
+    // parser skipped looking for it.
+    #[test]
+    fn test_an_attributed_class_span_includes_the_newlines_skipped_before_a_missing_brace() {
+        for (source, expected) in [
+            (
+                "#a\nclass A\nclass B {}",
+                vec!["#a\nclass A\n", "class B {}"],
+            ),
+            (
+                "#a\nclass A\n\n\nclass B {}",
+                vec!["#a\nclass A\n\n\n", "class B {}"],
+            ),
+            (
+                "#a\nclass A {\n\n#b\nclass B {}",
+                vec!["#a\nclass A {\n\n", "#b\nclass B {}"],
+            ),
+            ("#a\nclass A\n", vec!["#a\nclass A\n"]),
+        ] {
+            let result = parse(source);
+            assert_eq!(module_texts(source, &result), expected, "{source:?}");
         }
     }
 }
