@@ -1,3 +1,4 @@
+use enum_display::EnumDisplay;
 use logos::Span;
 use rook_common::{Spanned, SymbolId};
 
@@ -286,8 +287,6 @@ pub enum MethodSig {
 pub struct Parameter {
     pub name: Spanned<SymbolId>,           // names are interned
     pub param_type: Option<Spanned<Type>>, // `(x: Entity)`
-    pub mutable: bool,
-    pub optional: bool, //  `(x?: Entity)`
 }
 
 /// Attributes are metadata annotations that the compiler could use: `#link(c)` or `#hidden = true`
@@ -340,6 +339,22 @@ pub struct AnonField {
     pub is_method: bool,
 }
 
+/// Function declaration
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function {
+    pub name: Spanned<SymbolId>,
+    pub is_public:bool,
+    pub is_unsafe:bool,
+    pub is_volatile:bool,
+    pub is_foreign:bool,
+    pub type_args: Vec<Spanned<Type>>,       // func max<T>()
+    pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
+    pub params: Vec<Spanned<Parameter>>,
+    pub return_type: Option<Spanned<Type>>,
+    pub pinned_borrows: Vec<Spanned<SymbolId>>,
+    pub body: Vec<Spanned<Stmt>>,
+}
+
 // Type expressions
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
@@ -386,15 +401,26 @@ pub enum Type {
 
     /// A constant standing in a type position: the `12` of `X<"foo", 12>`,
     Const(Box<Spanned<Expr>>),
+
+    Bound{
+        name: Spanned<SymbolId>,
+        binding: Box<Spanned<Type>>,
+    }
 }
 
 /// Statements
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, EnumDisplay)]
 pub enum Stmt {
     Expr(Spanned<Expr>),
 
     /// Block statement: `{ stmts }`
     Block(Vec<Spanned<Stmt>>),
+
+    /// Block with attributes: #platform = "MacOS" { stmts }
+    AttributeBlock {
+        body: Vec<Spanned<Stmt>>,
+        attributes: Vec<Spanned<Attribute>>,
+    },
 
     /// `var name = initializer` - mutable
     /// `let name = initializer` - immutable
@@ -445,6 +471,8 @@ pub enum Stmt {
     Break,
     Continue,
     Return(Option<Spanned<Expr>>),
+    /// Function: `func foo( param:Type ):Never {}`
+    Function(Function),
 }
 
 #[cfg(test)]
@@ -480,8 +508,6 @@ mod ast_tests {
         sp(Parameter {
             name: sp(sym(n)),
             param_type: None,
-            mutable: false,
-            optional: false,
         })
     }
 
@@ -705,6 +731,10 @@ mod ast_tests {
         vec![
             Stmt::Expr(sp(Expr::Null)),
             Stmt::Block(vec![]),
+            Stmt::AttributeBlock {
+                body: vec![],
+                attributes: vec![sp(flag(1))],
+            },
             var(1),
             Stmt::Class(class(1)),
             Stmt::Import {
@@ -736,15 +766,17 @@ mod ast_tests {
         match s {
             Stmt::Expr(_) => 0,
             Stmt::Block(_) => 1,
-            Stmt::Var { .. } => 2,
-            Stmt::Class(_) => 3,
-            Stmt::Import { .. } => 4,
-            Stmt::If { .. } => 5,
-            Stmt::While { .. } => 6,
-            Stmt::For { .. } => 7,
-            Stmt::Break => 8,
-            Stmt::Continue => 9,
-            Stmt::Return(_) => 10,
+            Stmt::AttributeBlock { .. } => 2,
+            Stmt::Var { .. } => 3,
+            Stmt::Class(_) => 4,
+            Stmt::Import { .. } => 5,
+            Stmt::If { .. } => 6,
+            Stmt::While { .. } => 7,
+            Stmt::For { .. } => 8,
+            Stmt::Break => 9,
+            Stmt::Continue => 10,
+            Stmt::Return(_) => 11,
+            Stmt::Function(_) => 12,
         }
     }
 
@@ -1305,23 +1337,35 @@ mod ast_tests {
 
     // Declarations.
 
+    // Mutability and optionality are part of the type, not of the parameter.
     #[test]
-    fn parameter_flags_and_types_matter() {
+    fn parameter_names_and_types_matter() {
+        fn typed(param_type: Type) -> Parameter {
+            Parameter {
+                param_type: Some(sp(param_type)),
+                ..param(1).0
+            }
+        }
+        let never = || Box::new(sp(Type::Never));
         let base = param(1).0;
-        let typed = Parameter {
-            param_type: Some(sp(Type::Never)),
-            ..param(1).0
-        };
-        let optional = Parameter {
-            optional: true,
-            ..param(1).0
-        };
-        let mutable = Parameter {
-            mutable: true,
-            ..param(1).0
-        };
+        let plain = typed(Type::Never);
+        let optional = typed(Type::Optional(never()));
+        let shared = typed(Type::Ref(never()));
+        let mutable = typed(Type::RefMut(never()));
         let renamed = param(2).0;
-        assert_all_distinct(&[base, typed, optional, mutable, renamed]);
+        assert_all_distinct(&[base, plain, optional, shared, mutable, renamed]);
+    }
+
+    #[test]
+    fn bound_names_and_bindings_matter() {
+        let bound = |n: u32, binding: Type| Type::Bound {
+            name: sp(sym(n)),
+            binding: Box::new(sp(binding)),
+        };
+        let base = bound(1, Type::Never);
+        let renamed = bound(2, Type::Never);
+        let rebound = bound(1, Type::Optional(Box::new(sp(Type::Never))));
+        assert_all_distinct(&[base, renamed, rebound, Type::Never]);
     }
 
     #[test]

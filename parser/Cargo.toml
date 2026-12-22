@@ -7,3 +7,4 @@ edition = "2024"
 logos = "0.16.2"
 rook-common = { workspace = true }
 rook-diagnostics = { workspace = true }
+enum-display = {workspace = true}

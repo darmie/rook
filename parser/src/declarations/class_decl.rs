@@ -8,12 +8,17 @@ impl Parser {
         &mut self,
         start: usize,
         attributes: Vec<Spanned<Attribute>>,
+        is_foreign: bool,
     ) -> Option<Spanned<Stmt>> {
         self.skip_new_lines();
-        let is_foreign = self.match_token(&Token::Foreign);
-        self.expect(&Token::Class, "expected 'class'");
-        self.skip_new_lines();
-
+       
+        if !self.check(&Token::Class){
+            return None
+        } else {
+            self.advance();
+            self.skip_new_lines();
+       
+        }
         if !self.check(&Token::Ident) {
             let span = self.cur_span();
             self.diagnostics

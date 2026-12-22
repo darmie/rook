@@ -55,15 +55,22 @@ impl Parser {
         let type_ = match self.peek()? {
             Token::Ident => {
                 let mut path = vec![];
-                if self.match_token(&Token::Ident) {
+                let first = if self.match_token(&Token::Ident) {
                     let type_name = self.previous().text.clone();
                     let type_name_span = self.previous().span.clone();
                     let type_sym = self.interner.intern(&type_name);
 
-                    path.push((type_sym, type_name_span));
-                }
+                    let v = (type_sym, type_name_span);
+                    path.push(v.clone());
+
+                    Some(v)
+                } else {
+                    None
+                };
 
                 let start = self.prev_span().start;
+
+                let mut has_dot = false;
 
                 while self.match_token(&Token::Dot) {
                     self.skip_new_lines();
@@ -73,12 +80,49 @@ impl Parser {
                         let type_sym = self.interner.intern(&type_name);
 
                         path.push((type_sym, type_name_span));
+                        has_dot = true;
                     }
                 }
-                let params = self.parse_type_args();
-                let end = self.prev_span().end;
 
-                Some((Type::Path { path, params }, start..end))
+                if is_type_arg && has_dot && self.check(&Token::Colon) {
+                    self.diagnostics.push(
+                        Diagnostic::error("invalid type expression")
+                            .with_label(start..self.cur_span().end, "here")
+                            .with_note("Use 'with' for multiple bindings"),
+                    );
+                    return None;
+                }
+
+                // <T: Comparable>
+                if is_type_arg && !has_dot && first.is_some() && self.check(&Token::Colon) {
+                    self.advance();
+                    self.skip_new_lines();
+                    let binding = self.type_expression(false);
+                    if binding.is_none() {
+                        self.diagnostics.push(
+                            Diagnostic::error("expected type expression")
+                                .with_label(start..self.cur_span().end, "here"),
+                        );
+                        return None;
+                    } else if matches!(binding, Some((Type::Bound { .. }, _))) {
+                        self.diagnostics.push(
+                            Diagnostic::error("invalid type expression")
+                                .with_label(start..self.cur_span().end, "here"),
+                        );
+                    }
+                    let end = self.prev_span().end;
+                    Some((
+                        Type::Bound {
+                            name: first.unwrap(),
+                            binding: binding.map(|b| Box::new(b)).unwrap(),
+                        },
+                        start..end,
+                    ))
+                } else {
+                    let params = self.parse_type_args();
+                    let end = self.prev_span().end;
+                    Some((Type::Path { path, params }, start..end))
+                }
             }
             Token::FuncType | Token::Block => {
                 let is_block =
@@ -196,12 +240,11 @@ impl Parser {
 
                 let bool_string = self.previous().text.clone();
                 let exp = Box::new((
-                        Expr::Bool(if bool_string == "true" { true } else { false }),
-                        self.previous().span.clone(),
-                    ));
-                
-                    Some((Type::Const(exp), self.previous().span.clone()))
-                
+                    Expr::Bool(if bool_string == "true" { true } else { false }),
+                    self.previous().span.clone(),
+                ));
+
+                Some((Type::Const(exp), self.previous().span.clone()))
             }
             _ => None,
         };
@@ -270,11 +313,21 @@ mod type_expression_test {
     }
 
     fn run(source: &str) -> Outcome {
+        run_as(source, false)
+    }
+
+    /// Like `run`, but reads the source as a type argument, where a name can
+    /// carry a bound.
+    fn run_argument(source: &str) -> Outcome {
+        run_as(source, true)
+    }
+
+    fn run_as(source: &str, is_type_arg: bool) -> Outcome {
         let (lexemes, _docs, errors) = lex(source);
         let mut parser = Parser::new(Interner::new());
         parser.tokens = lexemes;
         parser.diagnostics = errors;
-        let ty = parser.type_expression(false);
+        let ty = parser.type_expression(is_type_arg);
         let rest = parser
             .peek_lexeme()
             .map(|lexeme| source[lexeme.span.start..].to_string())
@@ -314,6 +367,11 @@ mod type_expression_test {
     /// The type of a source that parses without a diagnostic.
     fn clean(source: &str) -> Spanned<Type> {
         expect_clean(source, run(source))
+    }
+
+    /// `clean` for a source read as a type argument.
+    fn clean_argument(source: &str) -> Spanned<Type> {
+        expect_clean(source, run_argument(source))
     }
 
     /// `clean` for sources with a dot, where a parser fault can be a loop.
@@ -442,6 +500,19 @@ mod type_expression_test {
                 }
             }
             Type::Anonymous(_) | Type::Never | Type::Const(_) => {}
+            Type::Bound { name, binding } => {
+                assert!(
+                    name.1.start >= span.start && name.1.start < name.1.end && inside(&name.1),
+                    "{source:?}: bad name {:?} in {span:?}",
+                    name.1
+                );
+                check_type(source, binding);
+                assert!(
+                    binding.1.start >= name.1.end && inside(&binding.1),
+                    "{source:?}: bad binding {:?} in {span:?}",
+                    binding.1
+                );
+            }
         }
     }
 
@@ -1253,5 +1324,142 @@ mod type_expression_test {
         assert!(outcome.diagnostics.is_empty());
         assert_eq!(outcome.ty.unwrap().1, 0..9);
         assert_eq!(outcome.rest, "> x");
+    }
+
+    // ---- Bounds ----
+
+    /// The name and the binding of a bound, as source text.
+    fn bound_texts<'a>(source: &'a str, ty: &Type) -> (&'a str, &'a str) {
+        match ty {
+            Type::Bound { name, binding } => (&source[name.1.clone()], &source[binding.1.clone()]),
+            other => panic!("{source:?}: expected a bound, found {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_a_bound_has_a_name_and_a_binding() {
+        for (source, name, binding) in [
+            ("T: Comparable", "T", "Comparable"),
+            ("T:Comparable", "T", "Comparable"),
+            ("K: Hashable<Num>", "K", "Hashable<Num>"),
+            ("T: List<U>", "T", "List<U>"),
+            ("T: geo.Shape", "T", "geo.Shape"),
+        ] {
+            let outcome = run_argument(source);
+            assert_eq!(outcome.rest, "", "{source:?}");
+            let result = expect_clean(source, outcome);
+            assert_eq!(result.1, 0..source.len(), "{source:?}");
+            assert_eq!(
+                bound_texts(source, &result.0),
+                (name, binding),
+                "{source:?}"
+            );
+            check_type(source, &result);
+        }
+    }
+
+    #[test]
+    fn test_a_bound_name_and_binding_spans() {
+        let source = "K: Hashable<Num>";
+        let (ty, _) = clean_argument(source);
+        let Type::Bound { name, binding } = &ty else {
+            panic!("expected a bound");
+        };
+        assert_eq!(name.1, 0..1);
+        assert_eq!(binding.1, 3..16);
+    }
+
+    #[test]
+    fn test_a_bound_may_wrap_after_the_colon() {
+        for source in ["T:\nComparable", "T:\n\nComparable"] {
+            let result = clean_argument(source);
+            assert_eq!(
+                bound_texts(source, &result.0),
+                ("T", "Comparable"),
+                "{source:?}"
+            );
+            check_type(source, &result);
+        }
+    }
+
+    #[test]
+    fn test_a_bound_ends_before_the_next_token() {
+        for (source, rest) in [
+            ("T: Comparable, U", ", U"),
+            ("T: Comparable) x", ") x"),
+            ("T: Comparable> y", "> y"),
+        ] {
+            let outcome = run_argument(source);
+            assert_eq!(outcome.rest, rest, "{source:?}");
+            let (_, span) = expect_clean(source, outcome);
+            assert_eq!(span, 0..13, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_single_name_is_not_a_bound() {
+        for source in ["T", "K"] {
+            let result = clean(source);
+            assert_eq!(segments(source, &result.0), vec![source], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_colon_after_a_name_is_not_a_bound_outside_type_arguments() {
+        for source in ["T: Comparable", "K:Hashable"] {
+            let outcome = run(source);
+            assert!(outcome.diagnostics.is_empty(), "{source:?}");
+            let (ty, span) = outcome.ty.expect(source);
+            assert_eq!(segments(source, &ty), [&source[..1]], "{source:?}");
+            assert_eq!(span, 0..1, "{source:?}");
+            assert_eq!(outcome.rest, &source[1..], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_bound_without_a_binding_is_reported() {
+        for source in ["T:", "T: ", "T:\n"] {
+            let outcome = run_argument(source);
+            assert!(outcome.ty.is_none(), "{source:?}");
+            assert_eq!(
+                messages(&outcome)[0],
+                "expected type expression",
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_a_dotted_name_cannot_be_bound() {
+        for source in ["a.B: C", "T.U: V"] {
+            let outcome = run_argument(source);
+            assert!(outcome.ty.is_none(), "{source:?}");
+            assert_eq!(
+                messages(&outcome),
+                ["invalid type expression"],
+                "{source:?}"
+            );
+            assert!(outcome.rest.starts_with(':'), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_bounds_inside_type_arguments() {
+        for (source, bounds) in [
+            ("List<T: Comparable>", vec![("T", "Comparable")]),
+            (
+                "Map<K: Hashable, V: Comparable>",
+                vec![("K", "Hashable"), ("V", "Comparable")],
+            ),
+            ("List<T: Comparable<T>>", vec![("T", "Comparable<T>")]),
+        ] {
+            let result = clean(source);
+            let found: Vec<_> = params(&result.0)
+                .iter()
+                .map(|(arg, _)| bound_texts(source, arg))
+                .collect();
+            assert_eq!(found, bounds, "{source:?}");
+            check_type(source, &result);
+        }
     }
 }

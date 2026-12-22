@@ -14,9 +14,9 @@ impl Parser {
         attributes: Vec<Spanned<Attribute>>,
     ) -> Option<Spanned<Stmt>> {
         self.skip_new_lines();
-        let mutable = if self.expect(&Token::Var, "expected 'var'") {
+        let mutable = if self.match_token(&Token::Var) {
             true
-        } else if self.expect(&Token::Let, "expected 'let'") {
+        } else if self.match_token(&Token::Let) {
             false
         } else {
             return None;

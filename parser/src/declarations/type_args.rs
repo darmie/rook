@@ -585,4 +585,53 @@ mod type_args_test {
             let _ = parse(&source[start..]);
         }
     }
+
+    // ---- Bounds ----
+
+    #[test]
+    fn test_a_class_header_accepts_bounds() {
+        for (source, spans) in [
+            ("class A<T: Comparable> {}", vec![8..21]),
+            (
+                "class A<K: Hashable, V: Comparable> {}",
+                vec![8..19, 21..34],
+            ),
+            ("class A<T: Comparable> is B<T> {}", vec![8..21]),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            assert_eq!(arg_spans(&decls[0].type_args), spans, "{source}");
+            assert!(
+                decls[0]
+                    .type_args
+                    .iter()
+                    .all(|(ty, _)| matches!(ty, Type::Bound { .. })),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_a_bound_and_a_plain_argument_mix_in_a_class_header() {
+        let result = parse("class A<K: Hashable, V> {}");
+        assert_clean(&result);
+        let args = &class_decls(&result)[0].type_args;
+        assert!(matches!(args[0].0, Type::Bound { .. }));
+        assert!(matches!(args[1].0, Type::Path { .. }));
+    }
+
+    // The reference allows any name before the colon of a bound.
+    #[test]
+    fn test_a_class_bound_name_may_be_longer_than_one_letter() {
+        for source in [
+            "class A<Item: Comparable> {}",
+            "class A<Key: Hashable, Value> {}",
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let args = &class_decls(&result)[0].type_args;
+            assert!(matches!(args[0].0, Type::Bound { .. }), "{source}");
+        }
+    }
 }

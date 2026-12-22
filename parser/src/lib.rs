@@ -1,3 +1,4 @@
+use enum_display::EnumDisplay;
 use rook_common::{Span, Spanned, interner::Interner};
 use rook_diagnostics::Diagnostic;
 
@@ -11,6 +12,7 @@ mod declarations;
 mod expressions;
 mod lexer;
 mod num;
+mod statements;
 mod type_expressions;
 
 #[derive(Debug)]
@@ -27,6 +29,13 @@ pub struct Parser {
     diagnostics: Vec<Diagnostic>,
     docs: Vec<Docs>,
     interner: Interner,
+}
+
+#[derive(PartialEq, EnumDisplay)]
+pub enum SpecialModifiers {
+    Unsafe,
+    Volatile,
+    Foreign,
 }
 
 impl Parser {
@@ -187,11 +196,147 @@ impl Parser {
 
         // A declaration could begin with an attribute
         let attributes = self.parse_attributes();
+        self.skip_new_lines();
+        let mut modifiers: Vec<SpecialModifiers> = vec![];
+
+        let is_volatile = if self.match_token(&Token::Volatile) {
+            modifiers.push(SpecialModifiers::Volatile);
+            self.skip_new_lines();
+            true
+        } else {
+            false
+        };
+
+        while !self.check(&Token::Function) {
+            match self.peek()? {
+                Token::Unsafe => {
+                    self.advance();
+                    let end = self.prev_span().end;
+                    self.skip_new_lines();
+                    if is_volatile || modifiers.contains(&SpecialModifiers::Unsafe) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'unsafe' modifier")
+                                .with_label(start..end, "here"),
+                        );
+                    } else if modifiers.contains(&SpecialModifiers::Foreign) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'foreign' modifier")
+                                .with_label(start..end, "here"),
+                        );
+                    }
+                    modifiers.push(SpecialModifiers::Unsafe);
+                }
+                Token::Foreign => {
+                    self.advance();
+                    let end = self.prev_span().end;
+                    self.skip_new_lines();
+                    if modifiers.contains(&SpecialModifiers::Unsafe) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'unsafe' modifier")
+                                .with_label(start..end, "here"),
+                        );
+                    } else if modifiers.contains(&SpecialModifiers::Foreign) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'foreign' modifier")
+                                .with_label(start..end, "here"),
+                        );
+                    } else {
+                        modifiers.push(SpecialModifiers::Foreign);
+                    }
+                }
+                Token::Volatile => {
+                    self.advance();
+                    let end = self.prev_span().end;
+                    self.skip_new_lines();
+                    let err = Diagnostic::error("unexpected 'volatile' modifier")
+                        .with_label(start..end, "here");
+                    if is_volatile {
+                        self.diagnostics.push(err.clone());
+                    }
+                    if modifiers.contains(&SpecialModifiers::Foreign)
+                        || modifiers.contains(&SpecialModifiers::Unsafe)
+                    {
+                        self.diagnostics.push(err);
+                    }
+                }
+                _ => break,
+            }
+        }
+
+        let is_foreign = modifiers.contains(&SpecialModifiers::Foreign);
 
         match self.peek()? {
-            Token::Class | Token::Foreign => self.class_decl(start, attributes),
-            Token::Var => self.var_decl(start, attributes),
+            Token::Class => {
+                if modifiers.contains(&SpecialModifiers::Unsafe) || modifiers.contains(&SpecialModifiers::Volatile) {
+                    self.diagnostics.push(
+                        Diagnostic::error(&format!("unexpected '{}'", &modifiers[0]))
+                            .with_label(self.prev_span(), "here"),
+                    );
+                }
+                self.class_decl(start, attributes, is_foreign)
+            },
+            Token::Var | Token::Let => {
+                if !modifiers.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(&format!("unexpected '{}'", &modifiers[0]))
+                            .with_label(self.prev_span(), "here"),
+                    );
+                }
+                self.var_decl(start, attributes)
+            }
+            // Block: { stmt }
+            Token::LeftBrace => {
+                if !modifiers.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(&format!("unexpected '{}'", &modifiers[0]))
+                            .with_label(self.prev_span(), "here"),
+                    );
+                }
+                self.match_token(&Token::LeftBrace);
+                let start = self.prev_span().start;
+                let mut statements = vec![];
+
+                while let Some(stmt) = self.declaration() {
+                    match &stmt.0 {
+                        Stmt::Class(_) | Stmt::Break | Stmt::Continue => {
+                            self.diagnostics.push(
+                                Diagnostic::error(&format!(
+                                    "{} is not allowed in bare func body",
+                                    stmt.0.to_string()
+                                ))
+                                .with_label(stmt.1.clone(), "here"),
+                            );
+                        }
+                        _ => {}
+                    }
+                    statements.push(stmt);
+                }
+
+                self.expect(&Token::RightBrace, "expected '}': unclosed block");
+                self.expect_statement_end();
+                let end = self.prev_span().end;
+
+                if attributes.is_empty() {
+                    Some((Stmt::Block(statements), start..end))
+                } else {
+                    Some((
+                        Stmt::AttributeBlock {
+                            body: statements,
+                            attributes,
+                        },
+                        start..end,
+                    ))
+                }
+            }
+            Token::Function => self.parse_functions(start, attributes, modifiers),
             _ => {
+                if !modifiers.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(&format!("unexpected '{}'", &modifiers[0]))
+                            .with_label(self.prev_span(), "here"),
+                    );
+                    return None;
+                }
                 let exp = self.parse_expression();
                 if exp.is_some() && !attributes.is_empty() {
                     self.diagnostics.push(Diagnostic::warning("Attributes can only be specified before a class, method, field or function").with_label(attributes.last().unwrap().1.clone(), "here").with_note("This attribute will be dropped"));
@@ -262,8 +407,8 @@ mod parser_tests {
             .collect()
     }
 
-    /// What each statement of a module is: a class, a map, a block, another
-    /// expression or anything else.
+    /// What each statement of a module is: a class, a map, a block, an
+    /// attributed block, another expression or anything else.
     pub(crate) fn statement_kinds(result: &ParserResult) -> Vec<&'static str> {
         result
             .module
@@ -271,6 +416,7 @@ mod parser_tests {
             .map(|(stmt, _)| match stmt {
                 Stmt::Class(_) => "class",
                 Stmt::Block(_) => "block",
+                Stmt::AttributeBlock { .. } => "attribute block",
                 Stmt::Expr((crate::ast::Expr::MapLiteral(_), _)) => "map",
                 Stmt::Expr(_) => "expr",
                 _ => "other",
@@ -366,6 +512,8 @@ mod parser_tests {
     const LIST_ERROR: &str = "Expected ']' to close list literal";
     const ORPHAN_ATTRIBUTE_ERROR: &str =
         "Attributes can only be specified before a class, method, field or function";
+    const BLOCK_CLOSE_ERROR: &str = "expected '}': unclosed block";
+    const BLOCK_CLASS_ERROR: &str = "Class is not allowed in bare func body";
 
     fn attribute_names<'a>(source: &'a str, class: &ClassDecl) -> Vec<&'a str> {
         class
@@ -373,6 +521,23 @@ mod parser_tests {
             .iter()
             .map(|(attribute, _)| &source[attribute.name.1.clone()])
             .collect()
+    }
+
+    /// The attribute names and the statement count of the attributed block at
+    /// `index` in the module.
+    fn attribute_block_at<'a>(
+        source: &'a str,
+        result: &ParserResult,
+        index: usize,
+    ) -> (Vec<&'a str>, usize) {
+        let Stmt::AttributeBlock { body, attributes } = &result.module[index].0 else {
+            panic!("{source:?}: statement {index} is not an attributed block");
+        };
+        let names = attributes
+            .iter()
+            .map(|(attribute, _)| &source[attribute.name.1.clone()])
+            .collect();
+        (names, body.len())
     }
 
     fn name_text<'a>(source: &'a str, class: &ClassDecl) -> &'a str {
@@ -908,12 +1073,11 @@ mod parser_tests {
 
     #[test]
     fn test_attributes_before_a_non_declaration_do_not_reach_a_later_class() {
-        // A number is an expression statement and a `{` starts a block or a
-        // map, so each stays in the module before the class.
+        // A number is an expression statement, so it stays in the module
+        // before the class. A stray `}` leaves nothing behind.
         for (source, kinds) in [
             ("#a\n5\nclass A {}", vec!["expr", "class"]),
             ("#a\n}\nclass A {}", vec!["class"]),
-            ("#a\n{\nclass A {}", vec!["block", "class"]),
         ] {
             let result = parse(source);
             let decls = class_decls(&result);
@@ -1101,10 +1265,11 @@ mod parser_tests {
 
     // ---- Dropped and surviving attributes ----
     //
-    // An attribute run reaches a class only when the token after the run starts
-    // a class. Any other token drops the whole run. The parser reports the drop
-    // unless the run ends the input or the next token can start a member or a
-    // statement: an identifier, `func`, `volatile`, `take` or `mut`.
+    // An attribute run reaches a class, a variable or a block only when the
+    // token after the run starts one. Any other token drops the whole run. The
+    // parser reports the drop unless the run ends the input or the next token
+    // can start a member or a statement: an identifier, `func`, `volatile`,
+    // `take` or `mut`.
 
     fn body_shape(body: &AttributeBody) -> String {
         match body {
@@ -1151,23 +1316,164 @@ mod parser_tests {
         }
     }
 
-    // A `{` starts a block or a map, which is an expression, so the run has
-    // no owner and the expression stays in the module.
+    // A `{` after attributes starts a block statement, so the run belongs to
+    // the block and gets no diagnostic.
     #[test]
-    fn test_attributes_before_a_block_or_map_are_dropped_with_a_diagnostic() {
-        for (source, kind) in [
-            ("#a\n{}\nclass A {}", "block"),
-            ("#a {} class A {}", "block"),
-            ("#a\n{ x }\nclass A {}", "block"),
-            ("#a\n{\"x\": 1}\nclass A {}", "map"),
-            ("#a\n{x: 1}\nclass A {}", "map"),
+    fn test_attributes_before_a_block_belong_to_the_block() {
+        for (source, names, body_len) in [
+            ("#a\n{}\nclass A {}", vec!["a"], 0),
+            ("#a {}\nclass A {}", vec!["a"], 0),
+            ("#a\n\n\n{}\nclass A {}", vec!["a"], 0),
+            ("#a = 1 {}\nclass A {}", vec!["a"], 0),
+            ("#a\n{ x }\nclass A {}", vec!["a"], 1),
+            ("#a\n{ x\ny }\nclass A {}", vec!["a"], 2),
+            ("#a\n#b = 1\n{}\nclass A {}", vec!["a", "b"], 0),
+            ("#g(x, y = 2)\n{}\nclass A {}", vec!["g"], 0),
         ] {
             let result = parse(source);
-            assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
+            assert_clean(&result);
+            assert_eq!(
+                statement_kinds(&result),
+                ["attribute block", "class"],
+                "{source:?}"
+            );
+            assert_eq!(
+                attribute_block_at(source, &result, 0),
+                (names, body_len),
+                "{source:?}"
+            );
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
-            assert_eq!(statement_kinds(&result), [kind, "class"], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_block_without_attributes_is_a_plain_block() {
+        for (source, kinds) in [
+            ("{}", vec!["block"]),
+            ("{ x }\nclass A {}", vec!["block", "class"]),
+            ("{ x }\n{ y }", vec!["block", "block"]),
+            ("{ {} }", vec!["block"]),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(statement_kinds(&result), kinds, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_attributes_before_a_block_do_not_reach_a_later_class() {
+        let source = "#a\n{}\n#b\nclass A {}";
+        let result = parse(source);
+        assert_clean(&result);
+        assert_eq!(attribute_block_at(source, &result, 0), (vec!["a"], 0));
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 1);
+        assert_eq!(attribute_names(source, decls[0]), ["b"]);
+    }
+
+    #[test]
+    fn test_consecutive_blocks_keep_their_own_attributes() {
+        let source = "#a\n{}\n#b\n#c\n{}\n{}";
+        let result = parse(source);
+        assert_clean(&result);
+        assert_eq!(
+            statement_kinds(&result),
+            ["attribute block", "attribute block", "block"]
+        );
+        assert_eq!(attribute_block_at(source, &result, 0), (vec!["a"], 0));
+        assert_eq!(attribute_block_at(source, &result, 1), (vec!["b", "c"], 0));
+    }
+
+    #[test]
+    fn test_a_block_can_hold_attributed_statements() {
+        let source = "#a\n{ #b\nvar y = 1 }";
+        let result = parse(source);
+        assert_clean(&result);
+        assert_eq!(attribute_block_at(source, &result, 0), (vec!["a"], 1));
+        let Stmt::AttributeBlock { body, .. } = &result.module[0].0 else {
+            unreachable!();
+        };
+        let Stmt::Var { attributes, .. } = &body[0].0 else {
+            panic!("the statement in the block is not a variable");
+        };
+        assert_eq!(attributes.len(), 1);
+        assert_eq!(&source[attributes[0].0.name.1.clone()], "b");
+
+        let source = "#a\n{ #b\n{ } }";
+        let result = parse(source);
+        assert_clean(&result);
+        assert_eq!(attribute_block_at(source, &result, 0), (vec!["a"], 1));
+        let Stmt::AttributeBlock { body, attributes } = &result.module[0].0 else {
+            unreachable!();
+        };
+        assert_eq!(attributes.len(), 1);
+        let Stmt::AttributeBlock { body, attributes } = &body[0].0 else {
+            panic!("the statement in the block is not an attributed block");
+        };
+        assert!(body.is_empty());
+        assert_eq!(&source[attributes[0].0.name.1.clone()], "b");
+    }
+
+    // A `{` at the start of a statement is a block, never a map, so a map
+    // entry inside it is reported and the class after it is still read.
+    #[test]
+    fn test_a_brace_after_attributes_is_a_block_even_when_it_looks_like_a_map() {
+        for source in ["#a\n{\"x\": 1}\nclass A {}", "#a\n{x: 1}\nclass A {}"] {
+            let result = parse(source);
+            assert_eq!(statement_kinds(&result)[0], "attribute block", "{source:?}");
+            assert_eq!(messages(&result)[0], BLOCK_CLOSE_ERROR, "{source:?}");
+            assert!(
+                !messages(&result).contains(&ORPHAN_ATTRIBUTE_ERROR),
+                "{source:?}"
+            );
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert!(decls[0].attributes.is_empty(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_an_unclosed_attributed_block_is_reported() {
+        for (source, body_len) in [("#a\n{", 0), ("#a\n{ x", 1), ("#a\n{ x\ny", 2)] {
+            let result = parse(source);
+            assert_eq!(messages(&result), [BLOCK_CLOSE_ERROR], "{source:?}");
+            assert_eq!(statement_kinds(&result), ["attribute block"], "{source:?}");
+            assert_eq!(
+                attribute_block_at(source, &result, 0),
+                (vec!["a"], body_len),
+                "{source:?}"
+            );
+        }
+    }
+
+    // Without a `}` the block takes the class after it, so the module holds
+    // no class of its own.
+    #[test]
+    fn test_an_unclosed_attributed_block_takes_the_following_class() {
+        let source = "#a\n{\nclass A {}";
+        let result = parse(source);
+        assert_eq!(messages(&result), [BLOCK_CLASS_ERROR, BLOCK_CLOSE_ERROR]);
+        assert_eq!(statement_kinds(&result), ["attribute block"]);
+        assert_eq!(attribute_block_at(source, &result, 0), (vec!["a"], 1));
+        assert!(class_decls(&result).is_empty());
+    }
+
+    const BLOCK_MODULE: &str = "#a\n{ x\n#b\nvar y = 1\n#c\n{ }\n}\n#d\nclass A {}\n{}\n";
+
+    #[test]
+    fn test_every_prefix_and_suffix_of_an_attributed_block_module_keeps_its_invariants() {
+        assert_clean(&parse(BLOCK_MODULE));
+        for end in 0..=BLOCK_MODULE.len() {
+            if let Some(prefix) = BLOCK_MODULE.get(..end) {
+                assert_module_invariants(prefix, &parse(prefix));
+            }
+        }
+        for start in 0..=BLOCK_MODULE.len() {
+            if let Some(suffix) = BLOCK_MODULE.get(start..) {
+                assert_module_invariants(suffix, &parse(suffix));
+            }
         }
     }
 
@@ -1179,8 +1485,6 @@ mod parser_tests {
             "#a\nfoo\nclass A {}",
             "#a\nmut x\nclass A {}",
             "#a\ntake\nclass A {}",
-            "#a\nvolatile\nclass A {}",
-            "#a\nfunc f\nclass A {}",
             "#a x\nclass A {}",
             "#g(a) x\nclass A {}",
             "#a\n#b = 1 x\nclass A {}",
@@ -1190,6 +1494,24 @@ mod parser_tests {
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
+        }
+    }
+
+    // A modifier that does not fit a class is reported, and the attributes
+    // before it still reach the class.
+    #[test]
+    fn test_a_modifier_before_a_class_is_reported_and_the_class_keeps_its_attributes() {
+        for source in [
+            "#a\nvolatile\nclass A {}",
+            "#a\nvolatile class A {}",
+            "#a\nunsafe class A {}",
+        ] {
+            let result = parse(source);
+            assert_eq!(result.diagnostics.len(), 1, "{source:?}");
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert!(!decls[0].is_foreign, "{source:?}");
+            assert_eq!(attribute_names(source, decls[0]), ["a"], "{source:?}");
         }
     }
 
@@ -1438,13 +1760,15 @@ mod parser_tests {
             assert_eq!(module_texts(source, &result)[0], "A", "{source:?}");
         }
 
-        // The `A` and the `{}` after the swallowed word are an expression
-        // statement and an empty block statement.
+        // A modifier is not swallowed. It is reported as a value and still
+        // applies to the class after it.
         let source = "#a\n#b = foreign\nclass A {}";
         let result = parse(source);
-        assert_eq!(messages(&result)[0], ATTRIBUTE_VALUE_ERROR);
-        assert_eq!(statement_kinds(&result), ["expr", "block"]);
-        assert_eq!(module_texts(source, &result)[0], "A");
+        assert_eq!(messages(&result), [ATTRIBUTE_VALUE_ERROR]);
+        assert_eq!(statement_kinds(&result), ["class"]);
+        let decls = class_decls(&result);
+        assert!(decls[0].is_foreign);
+        assert_eq!(attribute_names(source, decls[0]), ["a", "b"]);
     }
 
     // A class that ends at a missing `{` or `}` ends after the newlines the
@@ -1468,6 +1792,334 @@ mod parser_tests {
         ] {
             let result = parse(source);
             assert_eq!(module_texts(source, &result), expected, "{source:?}");
+        }
+    }
+
+    // ---- Blocks and maps together ----
+    //
+    // A `{` at the start of a statement is a block. A `{` anywhere else in an
+    // expression, such as an initializer, is a map.
+
+    /// A statement as text: a block shows its statements, a variable shows its
+    /// initializer and a map shows its keys and values.
+    fn shape(stmt: &Stmt) -> String {
+        let shapes = |body: &[Spanned<Stmt>]| {
+            body.iter()
+                .map(|(stmt, _)| shape(stmt))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match stmt {
+            Stmt::Block(body) => format!("block[{}]", shapes(body)),
+            Stmt::AttributeBlock { body, attributes } => {
+                format!("attribute block({})[{}]", attributes.len(), shapes(body))
+            }
+            Stmt::Var {
+                mutable,
+                initializer,
+                attributes,
+                ..
+            } => {
+                let keyword = if *mutable { "var" } else { "let" };
+                let keyword = match attributes.len() {
+                    0 => keyword.to_string(),
+                    count => format!("{keyword}({count})"),
+                };
+                match initializer {
+                    Some((expr, _)) => format!("{keyword} = {}", expr_shape(expr)),
+                    None => keyword,
+                }
+            }
+            Stmt::Expr((expr, _)) => expr_shape(expr),
+            Stmt::Class(_) => "class".to_string(),
+            _ => "other".to_string(),
+        }
+    }
+
+    fn expr_shape(expr: &crate::ast::Expr) -> String {
+        use crate::ast::Expr;
+        match expr {
+            Expr::MapLiteral(entries) => {
+                let entries: Vec<String> = entries
+                    .iter()
+                    .map(|(key, value)| format!("{}:{}", expr_shape(&key.0), expr_shape(&value.0)))
+                    .collect();
+                format!("map[{}]", entries.join(", "))
+            }
+            Expr::ListLiteral(items) => {
+                let items: Vec<String> = items.iter().map(|(item, _)| expr_shape(item)).collect();
+                format!("list[{}]", items.join(", "))
+            }
+            Expr::Paren(inner) => format!("({})", expr_shape(&inner.0)),
+            Expr::Ident(_) => "ident".to_string(),
+            Expr::Str(_) => "str".to_string(),
+            Expr::Integer(_) => "int".to_string(),
+            Expr::Null => "null".to_string(),
+            _ => "expr".to_string(),
+        }
+    }
+
+    fn module_shape(result: &ParserResult) -> String {
+        result
+            .module
+            .iter()
+            .map(|(stmt, _)| shape(stmt))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    #[test]
+    fn test_a_block_holds_a_variable_with_a_map_literal() {
+        for (source, expected) in [
+            ("{ var m = {\"a\": 1} }", "block[var = map[str:int]]"),
+            ("{ var m = {} }", "block[var = map[]]"),
+            (
+                "{ var m = {\"a\": 1}\nvar n = [m] }",
+                "block[var = map[str:int], var = list[ident]]",
+            ),
+            (
+                "{ var m = {\"a\": {\"b\": 1}} }",
+                "block[var = map[str:map[str:int]]]",
+            ),
+            (
+                "{\n  var m = {\n    \"a\": 1,\n    \"b\": {}\n  }\n  m\n}",
+                "block[var = map[str:int, str:map[]], ident]",
+            ),
+            ("{ { var m = {} } }", "block[block[var = map[]]]"),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_shape(&result), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_an_attributed_block_holds_a_map_literal() {
+        for (source, expected) in [
+            (
+                "#a\n{ var m = {\"k\": 1} }",
+                "attribute block(1)[var = map[str:int]]",
+            ),
+            (
+                "#a\n{ #b\nvar m = {\"k\": 1} }",
+                "attribute block(1)[var(1) = map[str:int]]",
+            ),
+            ("#a\n{}\nvar m = {}", "attribute block(1)[]; var = map[]"),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_shape(&result), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_blocks_and_map_initializers_follow_each_other_in_a_module() {
+        for (source, expected) in [
+            (
+                "{ x }\nvar m = {\"a\": 1}",
+                "block[ident]; var = map[str:int]",
+            ),
+            (
+                "var a = {\"x\": 1}\n{ var b = {\"y\": 2} }\nvar c = {}",
+                "var = map[str:int]; block[var = map[str:int]]; var = map[]",
+            ),
+            (
+                "var m = {}\n{}\nvar n = {}",
+                "var = map[]; block[]; var = map[]",
+            ),
+            (
+                "{ var m = {} }\n{ var n = {\"a\": 1} }",
+                "block[var = map[]]; block[var = map[str:int]]",
+            ),
+            (
+                "var m = {\"a\": 1}\nclass A {}\n{ m }",
+                "var = map[str:int]; class; block[ident]",
+            ),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_shape(&result), expected, "{source:?}");
+        }
+    }
+
+    // A map that has to start a statement is wrapped in parentheses.
+    #[test]
+    fn test_a_map_at_the_start_of_a_statement_is_wrapped_in_parentheses() {
+        for (source, expected) in [
+            ("({\"a\": 1})", "(map[str:int])"),
+            ("({})", "(map[])"),
+            ("({\"a\": 1})\n{ x }", "(map[str:int]); block[ident]"),
+            ("{ ({\"a\": 1}) }", "block[(map[str:int])]"),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_shape(&result), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_map_without_parentheses_at_the_start_of_a_statement_is_a_block() {
+        for source in [
+            "{\"a\": 1}",
+            "{ {\"a\": 1} }",
+            "{x: 1}",
+            "{x: 1, b: 2}\n{\n var a = 1\n}",
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result)[0], BLOCK_CLOSE_ERROR, "{source:?}");
+            assert_eq!(statement_kinds(&result)[0], "block", "{source:?}");
+        }
+    }
+
+    // A map in an expression position needs no variable. It can sit inside a
+    // list, parentheses or another map, and a newline inside the brackets does
+    // not turn it into a block.
+    #[test]
+    fn test_a_map_literal_stands_alone_inside_brackets() {
+        for (source, expected) in [
+            ("[{\"a\": 1}]", "list[map[str:int]]"),
+            ("[{}, {\"a\": 1}]", "list[map[], map[str:int]]"),
+            ("[\n{}\n]", "list[map[]]"),
+            ("({\"a\": {\"b\": 1}})", "(map[str:map[str:int]])"),
+            ("({\"a\": [{}]})", "(map[str:list[map[]]])"),
+            ("({\"a\": 1,})", "(map[str:int])"),
+            ("(\n{\"a\": 1}\n)", "(map[str:int])"),
+            ("({\n})", "(map[])"),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_shape(&result), expected, "{source:?}");
+        }
+    }
+
+    // The statement that comes after a line break starts with `{`, so it is a
+    // block, whatever the statement before it was.
+    #[test]
+    fn test_a_brace_on_a_new_line_after_a_map_or_an_expression_is_a_block() {
+        for (source, expected) in [
+            ("({})\n{}", "(map[]); block[]"),
+            ("{}\n({})", "block[]; (map[])"),
+            ("[{}]\n{}", "list[map[]]; block[]"),
+            ("({\"a\": 1,})\n{}", "(map[str:int]); block[]"),
+            ("\n\n{}", "block[]"),
+            ("5\n{}", "int; block[]"),
+            ("null\n{}", "null; block[]"),
+            ("\"s\"\n{}", "str; block[]"),
+            (
+                "[{}, {}]\n{ [{}] }\n({\"k\": [{}]})",
+                "list[map[], map[]]; block[list[map[]]]; (map[str:list[map[]]])",
+            ),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_shape(&result), expected, "{source:?}");
+        }
+    }
+
+    // After `=` the parser still needs a value, so a `{` on the next line is a
+    // map. After a complete initializer the next line starts a statement.
+    #[test]
+    fn test_a_brace_after_an_equals_sign_is_a_map_but_after_an_initializer_is_a_block() {
+        for (source, expected) in [
+            ("var m =\n{}", "var = map[]"),
+            ("var m =\n{\"a\": 1}", "var = map[str:int]"),
+            ("var m = [1,\n{}]", "var = list[int, map[]]"),
+            ("var m = 1\n{}", "var = int; block[]"),
+            ("var m = {}\n{}", "var = map[]; block[]"),
+            ("var m = [\n{}\n]\n{}", "var = list[map[]]; block[]"),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_shape(&result), expected, "{source:?}");
+        }
+    }
+
+    // Inside a block a `{` at the start of a statement is a block again, and
+    // a `{` inside brackets is still a map.
+    #[test]
+    fn test_a_block_holds_maps_and_blocks_in_order() {
+        for (source, expected) in [
+            ("{ {} }", "block[block[]]"),
+            ("{ [{}] }", "block[list[map[]]]"),
+            ("{ ({})\n{} }", "block[(map[]), block[]]"),
+            ("{ {}\n({}) }", "block[block[], (map[])]"),
+            ("{ {}\n[{}] }", "block[block[], list[map[]]]"),
+            ("{ [1]\n{} }", "block[list[int], block[]]"),
+            ("{ var m = 1\n{} }", "block[var = int, block[]]"),
+            ("{\n({})\n}", "block[(map[])]"),
+            ("{\n[{}]\n}", "block[list[map[]]]"),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_shape(&result), expected, "{source:?}");
+        }
+    }
+
+    // A map that starts a statement is wrapped in parentheses, so the `{` on
+    // the next line is read as a block.
+    #[test]
+    fn test_a_parenthesized_map_at_the_start_of_a_statement_is_followed_by_a_block() {
+        for (source, expected) in [
+            (
+                "({x: 1, b: 2})\n{\n var a = 1\n}",
+                "(map[ident:int, ident:int]); block[var = int]",
+            ),
+            (
+                "({\"a\": 1})\n{\n var a = 1\n}",
+                "(map[str:int]); block[var = int]",
+            ),
+            (
+                "{\n var a = 1\n}\n({x: 1, b: 2})",
+                "block[var = int]; (map[ident:int, ident:int])",
+            ),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_shape(&result), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_let_with_a_map_literal_is_immutable() {
+        for (source, expected) in [
+            (
+                "{ let m = {\"a\": 1, \"b\": 2}\nm }",
+                "block[let = map[str:int, str:int], ident]",
+            ),
+            (
+                "let m = {\"a\": {\"b\": 1}}\n{ m }",
+                "let = map[str:map[str:int]]; block[ident]",
+            ),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_shape(&result), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_parse_never_panics_on_block_and_map_token_soup() {
+        check_all_module_sources(
+            &["{", "}", "var m = ", "m", "\"a\"", ":", ",", "\n", "(", ")"],
+            4,
+        );
+    }
+
+    const BLOCK_MAP_MODULE: &str =
+        "var a = {\"x\": 1}\n#a\n{\n  var m = {\"k\": {}, \"j\": [1]}\n  ({})\n}\n{ m }\n";
+
+    #[test]
+    fn test_every_prefix_and_suffix_of_a_block_and_map_module_keeps_its_invariants() {
+        assert_clean(&parse(BLOCK_MAP_MODULE));
+        for end in 0..=BLOCK_MAP_MODULE.len() {
+            if let Some(prefix) = BLOCK_MAP_MODULE.get(..end) {
+                assert_module_invariants(prefix, &parse(prefix));
+            }
+        }
+        for start in 0..=BLOCK_MAP_MODULE.len() {
+            if let Some(suffix) = BLOCK_MAP_MODULE.get(start..) {
+                assert_module_invariants(suffix, &parse(suffix));
+            }
         }
     }
 }
