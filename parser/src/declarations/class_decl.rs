@@ -8,6 +8,7 @@ impl Parser {
         &mut self,
         start: usize,
         attributes: Vec<Spanned<Attribute>>,
+        is_view:bool,
         is_foreign: bool,
     ) -> Option<Spanned<Stmt>> {
         self.skip_new_lines();
@@ -86,6 +87,7 @@ impl Parser {
                 name: (class_sym, class_name_span),
                 parent: superclass,
                 is_foreign,
+                is_view,
                 methods,
                 type_args,
                 attributes,
@@ -604,6 +606,343 @@ mod class_decl_test {
         ] {
             let result = parse(source);
             assert_eq!(module_texts(source, &result), expected, "{source:?}");
+        }
+    }
+
+    // ---- View classes ----
+
+    /// `(is_view, is_foreign)` of every class in the source, in order.
+    fn flags(source: &str) -> Vec<(bool, bool)> {
+        let result = parse(source);
+        class_decls(&result)
+            .iter()
+            .map(|class| (class.is_view, class.is_foreign))
+            .collect()
+    }
+
+    /// How many diagnostics reading the whole source reports.
+    fn diagnostic_count(source: &str) -> usize {
+        parse(source).diagnostics.len()
+    }
+
+    #[test]
+    fn test_view_class() {
+        let result = parse("view class A {}");
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 1);
+        assert!(decls[0].is_view);
+        assert!(!decls[0].is_foreign);
+        assert_eq!(decls[0].name.1, 11..12);
+        assert_eq!(result.module[0].1, 0..15);
+    }
+
+    #[test]
+    fn test_a_class_without_view_is_not_a_view() {
+        for source in ["class A {}", "foreign class A {}", "#a\nclass A {}"] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert!(!class_decls(&result)[0].is_view, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_view_may_be_followed_by_newlines_and_comments() {
+        for source in [
+            "view\nclass A {}",
+            "view\n\n\nclass A {}",
+            "view /* c */ class A {}",
+            "view // c\nclass A {}",
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(flags(source), vec![(true, false)], "{source:?}");
+            assert_eq!(module_texts(source, &result), vec![source], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_view_class_with_type_arguments_and_a_superclass() {
+        for (source, args, has_parent) in [
+            ("view class A<T> {}", 1, false),
+            ("view class A<K, V> {}", 2, false),
+            ("view class A<T: Comparable> {}", 1, false),
+            ("view class A is B {}", 0, true),
+            ("view class A<T> is B<T> {}", 1, true),
+            ("view class A<T>\nis B<T>\n{\n}", 1, true),
+            ("view class A is\nB {}", 0, true),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert!(decls[0].is_view, "{source:?}");
+            assert_eq!(decls[0].type_args.len(), args, "{source:?}");
+            assert_eq!(decls[0].parent.is_some(), has_parent, "{source:?}");
+            assert_eq!(module_texts(source, &result), vec![source], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_the_span_of_a_view_class_starts_at_view() {
+        for (source, text) in [
+            ("view class A {}", "view class A {}"),
+            ("view class A {}\n", "view class A {}"),
+            ("\n\nview class A {}", "view class A {}"),
+            ("view\nclass A\n{}", "view\nclass A\n{}"),
+            ("view class A<T> is B<T> {}", "view class A<T> is B<T> {}"),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            assert_eq!(module_texts(source, &result), vec![text], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_view_class_keeps_its_attributes() {
+        for (source, names) in [
+            ("#a\nview class A {}", vec!["a"]),
+            ("#a\n#b\nview class A {}", vec!["a", "b"]),
+            ("#a\n\nview\nclass A {}", vec!["a"]),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert!(decls[0].is_view, "{source:?}");
+            let found: Vec<_> = decls[0]
+                .attributes
+                .iter()
+                .map(|(attribute, _)| &source[attribute.name.1.clone()])
+                .collect();
+            assert_eq!(found, names, "{source:?}");
+            assert_eq!(module_texts(source, &result), vec![source], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_view_applies_only_to_the_class_after_it() {
+        for (source, expected) in [
+            (
+                "view class A {}\nclass B {}",
+                vec![(true, false), (false, false)],
+            ),
+            (
+                "class A {}\nview class B {}",
+                vec![(false, false), (true, false)],
+            ),
+            (
+                "view class A {}\nview class B {}",
+                vec![(true, false), (true, false)],
+            ),
+            (
+                "class A {}\nview class B {}\nclass C {}",
+                vec![(false, false), (true, false), (false, false)],
+            ),
+            (
+                "foreign class A {}\nview class B {}",
+                vec![(false, true), (true, false)],
+            ),
+            (
+                "view class A {}\nforeign class B {}",
+                vec![(true, false), (false, true)],
+            ),
+            (
+                "view class A {}\n\n\nclass B {}",
+                vec![(true, false), (false, false)],
+            ),
+        ] {
+            assert_clean(&parse(source));
+            assert_eq!(flags(source), expected, "{source:?}");
+        }
+    }
+
+    // ---- Errors and recovery ----
+
+    #[test]
+    fn test_a_view_class_without_a_name_is_reported() {
+        for (source, kinds) in [
+            ("view class {}", vec![]),
+            ("view class 42 {}", vec!["block"]),
+            ("view class view {}", vec!["block"]),
+            ("view class class {}", vec!["block"]),
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result), vec!["expected class name"], "{source}");
+            assert_eq!(statement_kinds(&result), kinds, "{source}");
+        }
+        assert_eq!(parse("view class {}").diagnostics[0].labels[0].span, 11..12);
+        assert_eq!(parse("view class").diagnostics[0].labels[0].span, 10..10);
+    }
+
+    #[test]
+    fn test_view_is_not_a_class_name() {
+        for (source, message, span) in [
+            ("class view {}", "expected class name", 6..10),
+            ("foreign class view {}", "expected class name", 14..18),
+            ("class A is view {}", "expected superclass name", 11..15),
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result), vec![message], "{source}");
+            assert_eq!(result.diagnostics[0].labels[0].span, span, "{source}");
+            assert!(class_decls(&result).is_empty(), "{source}");
+        }
+    }
+
+    #[test]
+    fn test_an_unclosed_view_class_is_still_a_view_class() {
+        for (source, span) in [
+            ("view class A {", 14..14),
+            ("view class A {\n", 14..14),
+            ("view class A is B {", 19..19),
+        ] {
+            let result = parse(source);
+            assert_eq!(
+                messages(&result),
+                vec!["expected '}' after class body"],
+                "{source:?}"
+            );
+            assert_eq!(result.diagnostics[0].labels[0].span, span, "{source:?}");
+            assert!(class_decls(&result)[0].is_view, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_view_class_without_a_brace_is_still_a_view_class() {
+        for source in ["view class A", "view class A is B"] {
+            let result = parse(source);
+            assert_eq!(
+                messages(&result)[0],
+                "expected '{' after class name",
+                "{source:?}"
+            );
+            assert!(class_decls(&result)[0].is_view, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_recovery_after_a_bad_view_class_header() {
+        for (source, name, expected) in [
+            ("view class {}\nview class B {}", 25..26, (true, false)),
+            ("view class {}\nclass B {}", 20..21, (false, false)),
+            ("view class {}\nforeign class B {}", 28..29, (false, true)),
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result), vec!["expected class name"], "{source:?}");
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert_eq!(decls[0].name.1, name, "{source:?}");
+            assert_eq!(
+                (decls[0].is_view, decls[0].is_foreign),
+                expected,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_view_with_no_class_after_it_reads_no_class() {
+        for source in ["view", "view\n", "view\n\n", "view view"] {
+            let result = parse(source);
+            assert!(class_decls(&result).is_empty(), "{source:?}");
+        }
+    }
+
+    // ---- Combined with other modifiers ----
+
+    #[test]
+    fn test_view_before_foreign_is_reported() {
+        for source in [
+            "view foreign class A {}",
+            "view\nforeign\nclass A {}",
+            "view foreign class A is B {}",
+        ] {
+            let result = parse(source);
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_foreign_before_view_is_reported() {
+        for source in [
+            "foreign view class A {}",
+            "foreign\nview\nclass A {}",
+            "foreign view class A is B {}",
+        ] {
+            let result = parse(source);
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_view_with_unsafe_or_volatile_is_reported() {
+        for source in [
+            "view unsafe class A {}",
+            "unsafe view class A {}",
+            "view volatile class A {}",
+            "volatile view class A {}",
+            "view\nunsafe\nclass A {}",
+        ] {
+            let result = parse(source);
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_repeated_view_is_reported() {
+        for source in [
+            "view view class A {}",
+            "view\nview\nclass A {}",
+            "view view view class A {}",
+        ] {
+            assert!(diagnostic_count(source) >= 1, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_each_extra_repeat_of_view_is_reported() {
+        let counts: Vec<usize> = (1..=3)
+            .map(|times| diagnostic_count(&format!("{}class A {{}}", "view ".repeat(times))))
+            .collect();
+        assert_eq!(counts[0], 0, "{counts:?}");
+        assert!(counts[0] < counts[1] && counts[1] < counts[2], "{counts:?}");
+    }
+
+    #[test]
+    fn test_a_view_class_with_a_repeated_view_is_still_read() {
+        for source in [
+            "view view class A {}",
+            "view\nview\nclass A {}",
+            "view view view class A {}",
+        ] {
+            let result = parse(source);
+            let decls = class_decls(&result);
+            assert_eq!(result.module.len(), 1, "{source:?}");
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert!(decls[0].is_view, "{source:?}");
+            assert_eq!(&source[decls[0].name.1.clone()], "A", "{source:?}");
+        }
+    }
+
+    // ---- Cuts ----
+
+    // Every prefix and suffix of a source made of view classes is read without
+    // a panic, and every statement span lies inside the cut.
+    #[test]
+    fn test_every_cut_of_a_view_class_source_is_read_without_a_panic() {
+        let source =
+            "#a\nview class A<T> is B<T> {}\nview foreign class C {}\nview view class D {}\n";
+        for at in 0..=source.len() {
+            if !source.is_char_boundary(at) {
+                continue;
+            }
+            for cut in [&source[..at], &source[at..]] {
+                let result = parse(cut);
+                module_texts(cut, &result);
+            }
         }
     }
 }

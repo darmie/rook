@@ -36,6 +36,7 @@ pub enum SpecialModifiers {
     Unsafe,
     Volatile,
     Foreign,
+    View,
 }
 
 impl Parser {
@@ -199,6 +200,14 @@ impl Parser {
         self.skip_new_lines();
         let mut modifiers: Vec<SpecialModifiers> = vec![];
 
+        let is_view = if self.match_token(&Token::View) {
+            modifiers.push(SpecialModifiers::View);
+            self.skip_new_lines();
+            true
+        } else {
+            false
+        };
+
         let is_volatile = if self.match_token(&Token::Volatile) {
             modifiers.push(SpecialModifiers::Volatile);
             self.skip_new_lines();
@@ -240,6 +249,11 @@ impl Parser {
                             Diagnostic::error("unexpected 'foreign' modifier")
                                 .with_label(start..end, "here"),
                         );
+                    } else if modifiers.contains(&SpecialModifiers::View) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'foreign' modifier")
+                                .with_label(start..end, "here"),
+                        );
                     } else {
                         modifiers.push(SpecialModifiers::Foreign);
                     }
@@ -259,6 +273,21 @@ impl Parser {
                         self.diagnostics.push(err);
                     }
                 }
+                Token::View => {
+                    self.advance();
+                    let end = self.prev_span().end;
+                    self.skip_new_lines();
+                    let err = Diagnostic::error("unexpected 'view' modifier")
+                        .with_label(start..end, "here");
+                    if is_volatile {
+                        self.diagnostics.push(err.clone());
+                    }
+                    if modifiers.contains(&SpecialModifiers::Foreign)
+                        || modifiers.contains(&SpecialModifiers::Unsafe) || modifiers.contains(&SpecialModifiers::View)
+                    {
+                        self.diagnostics.push(err);
+                    }
+                }
                 _ => break,
             }
         }
@@ -267,14 +296,18 @@ impl Parser {
 
         match self.peek()? {
             Token::Class => {
-                if modifiers.contains(&SpecialModifiers::Unsafe) || modifiers.contains(&SpecialModifiers::Volatile) {
+                if modifiers.contains(&SpecialModifiers::Unsafe)
+                    || modifiers.contains(&SpecialModifiers::Volatile)
+                {
+             
+                    let unwanted:Vec<&SpecialModifiers> = Vec::from_iter(modifiers.iter().filter(|x| matches!(x, SpecialModifiers::Unsafe | SpecialModifiers::Volatile)));
                     self.diagnostics.push(
-                        Diagnostic::error(&format!("unexpected '{}'", &modifiers[0]))
+                        Diagnostic::error(&format!("unexpected '{}'", unwanted[0]))
                             .with_label(self.prev_span(), "here"),
                     );
                 }
-                self.class_decl(start, attributes, is_foreign)
-            },
+                self.class_decl(start, attributes, is_view, is_foreign)
+            }
             Token::Var | Token::Let => {
                 if !modifiers.is_empty() {
                     self.diagnostics.push(

@@ -218,6 +218,7 @@ pub struct ClassDecl {
     pub name: Spanned<SymbolId>,                 // type names are interned
     pub parent: Option<Spanned<SuperClassDecl>>, // super class
     pub is_foreign: bool,
+    pub is_view: bool,
     pub methods: Vec<Spanned<Method>>,
     pub type_args: Vec<Spanned<Type>>,       // List<T>
     pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
@@ -546,6 +547,7 @@ mod ast_tests {
             name: sp(sym(n)),
             parent: None,
             is_foreign: false,
+            is_view: false,
             methods: vec![],
             type_args: vec![],
             attributes: vec![],
