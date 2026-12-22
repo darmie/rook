@@ -1,4 +1,4 @@
-use rook_common::Spanned;
+use rook_common::{Spanned, SymbolId};
 use rook_diagnostics::Diagnostic;
 
 use crate::{
@@ -75,7 +75,6 @@ impl Parser {
     ) -> Option<Spanned<Stmt>> {
         self.skip_new_lines();
         let is_foreign = modifiers.contains(&SpecialModifiers::Foreign);
-        // println!("is_foreign {}", is_foreign);
         let is_volatile = modifiers.contains(&SpecialModifiers::Volatile);
         let is_unsafe = modifiers.contains(&SpecialModifiers::Unsafe);
 
@@ -115,7 +114,8 @@ impl Parser {
                 } else {
                     vec![]
                 };
-
+                let mut incomplete_from_parse = false;
+                let mut pinned_borrows: Vec<Spanned<SymbolId>> = vec![];
                 self.skip_new_lines();
                 let return_type = if self.match_token(&Token::Colon) {
                     let type_exp = self.type_expression(false);
@@ -125,15 +125,91 @@ impl Parser {
                             .with_note("Did you intend to write a type expression? e.g 'Type', '?Type', '&mut Type', '&Type'"));
                         None
                     } else {
+                        self.skip_new_lines();
+                        if self.match_token(&Token::From) {
+                            self.skip_new_lines();
+                            if self.expect(&Token::LeftParen, "expected '('") {
+                                fn pinned_param(parser: &mut Parser) -> Option<Spanned<SymbolId>> {
+                                    parser.skip_new_lines();
+                                    if parser.match_token(&Token::Ident)
+                                        || parser.match_token(&Token::Field)
+                                    {
+                                        let name = parser.previous().text.clone();
+                                        let name_sym = parser.interner.intern(&name);
+                                        let name_span = parser.previous().span.clone();
+
+                                        Some((name_sym, name_span))
+                                    } else {
+                                        parser.diagnostics.push(
+                                            Diagnostic::error("expected parameter")
+                                                .with_label(parser.prev_span(), "here"),
+                                        );
+                                        None
+                                    }
+                                }
+
+                                if let Some(param) = pinned_param(self) {
+                                    if params.iter().find(|p| p.0.name.0 == param.0).is_some() {
+                                        pinned_borrows.push(param);
+                                    } else {
+                                        self.diagnostics.push(Diagnostic::error("unknown parameter")
+                                    .with_label(self.prev_span(), "here")
+                                    .with_note("A 'from' pinned-borrow parameter must match one of the function's parameter"));
+                                    }
+
+                                    while self.match_token(&Token::Comma) {
+                                        self.skip_new_lines();
+
+                                        if self.check(&Token::Comma) {
+                                            let span = self.cur_span();
+                                            self.diagnostics.push(
+                                                Diagnostic::warning("expected parameter")
+                                                    .with_label(span, "here"),
+                                            );
+                                        }
+
+                                        if let Some(param) = pinned_param(self) {
+                                            if params
+                                                .iter()
+                                                .find(|p| p.0.name.0 == param.0)
+                                                .is_none()
+                                            {
+                                                self.diagnostics.push(Diagnostic::error("unknown parameter")
+                                    .with_label(self.prev_span(), "here")
+                                    .with_note("A 'from' pinned-borrow parameter must match one of the function's parameter"));
+                                            } else {
+                                                pinned_borrows.push(param);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                self.skip_new_lines();
+                                self.expect(&Token::RightParen, "expected ')'");
+                            } else {
+                                incomplete_from_parse = true;
+                            }
+                        }
                         type_exp
                     }
                 } else {
                     None
                 };
 
-                let mut statements = Module::new();
                 let mut end = self.prev_span().end;
-                if !is_foreign {
+
+                let mut statements = Module::new();
+
+                self.skip_new_lines();
+                if self.check(&Token::From) && return_type.is_none() {
+                    self.diagnostics.push(
+                        Diagnostic::error("unexpected 'from' without a return type")
+                            .with_label(self.prev_span(), "here")
+                            .with_note("Provide a return type here"),
+                    );
+                }
+
+                if !is_foreign && !incomplete_from_parse {
                     self.skip_new_lines();
                     self.expect(
                         &Token::LeftBrace,
@@ -163,7 +239,7 @@ impl Parser {
                     );
                     end = self.prev_span().end;
                     self.expect_statement_end();
-                } else {
+                } else if is_foreign {
                     if self.previous().token != Token::Newline && self.check(&Token::LeftBrace) {
                         self.diagnostics.push(
                                     Diagnostic::warning("'foreign func' can not have body")
@@ -179,7 +255,7 @@ impl Parser {
                     attributes,
                     params,
                     return_type,
-                    pinned_borrows: vec![],
+                    pinned_borrows,
                     body: statements,
                     is_unsafe,
                     is_volatile,
@@ -1571,6 +1647,458 @@ mod function_test {
         }
         for start in 0..=BODY_MODULE.len() {
             let suffix = &BODY_MODULE[start..];
+            let mut parser = parser_for(suffix);
+            let statements = read_all(&mut parser);
+            assert_invariants(suffix, &parser, &statements);
+        }
+    }
+
+    // ---- Pinned borrows ----
+
+    fn pinned_texts<'a>(source: &'a str, function: &Function) -> Vec<&'a str> {
+        function
+            .pinned_borrows
+            .iter()
+            .map(|(_, span)| &source[span.clone()])
+            .collect()
+    }
+
+    #[test]
+    fn test_a_function_reads_its_pinned_borrows() {
+        for (source, pins) in [
+            ("func f(a: &Num): &Num from(a) {}", vec!["a"]),
+            (
+                "func f(a: &Num, b: &Num): &Num from(a, b) {}",
+                vec!["a", "b"],
+            ),
+            ("func f(a: &Num, b: &Num): &Num from(b) {}", vec!["b"]),
+            (
+                "func f(a: &Num, b: &Num): &Num from(b, a) {}",
+                vec!["b", "a"],
+            ),
+            (
+                "func f(a: &Num, b: &Num): &Num from(a, a) {}",
+                vec!["a", "a"],
+            ),
+            (
+                "func f(a: &Num, b: &Num, c: &Num): &Num from(a, b, c) {}",
+                vec!["a", "b", "c"],
+            ),
+            ("func f(a: &Num): &Num from ( a ) {}", vec!["a"]),
+        ] {
+            let (parser, result) = run(source);
+            let (function, span) = function_of(source, &result);
+            assert_eq!(pinned_texts(source, function), pins, "{source:?}");
+            assert_eq!(return_text(source, function), Some("&Num"), "{source:?}");
+            assert_eq!(&source[span.clone()], source, "{source:?}");
+            assert_clean(source, &parser);
+            assert_eq!(next_text(&parser), None, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_pinned_borrow_spans_are_the_names() {
+        let source = "func f(a: &Num, b: &Num): &Num from(a, b) {}";
+        let (_, result) = run(source);
+        let (function, _) = function_of(source, &result);
+        let at = source.find("from(").unwrap() + "from(".len();
+        let spans: Vec<_> = function
+            .pinned_borrows
+            .iter()
+            .map(|(_, span)| span.clone())
+            .collect();
+        assert_eq!(spans, vec![at..at + 1, at + 3..at + 4]);
+    }
+
+    #[test]
+    fn test_a_function_without_a_from_clause_pins_nothing() {
+        for source in [
+            "func f {}",
+            "func f(a: &Num) {}",
+            "func f(a: &Num): &Num {}",
+            "foreign func f(a: &Num): &Num",
+        ] {
+            let (parser, result) = run(source);
+            let (function, _) = function_of(source, &result);
+            assert!(function.pinned_borrows.is_empty(), "{source:?}");
+            assert_clean(source, &parser);
+        }
+    }
+
+    #[test]
+    fn test_a_newline_may_separate_the_parts_of_a_pinned_result() {
+        for source in [
+            "func f(a: &Num): &Num\nfrom(a) {}",
+            "func f(a: &Num): &Num\n\nfrom(a) {}",
+            "func f(a: &Num): &Num from\n(a) {}",
+            "func f(a: &Num): &Num from(\na\n) {}",
+            "func f(a: &Num): &Num from(\n\na\n\n) {}",
+            "func f(a: &Num): &Num from(a)\n{}",
+            "func f(a: &Num, b: &Num): &Num from(a,\nb) {}",
+        ] {
+            let (parser, result) = run(source);
+            let (function, span) = function_of(source, &result);
+            assert!(!function.pinned_borrows.is_empty(), "{source:?}");
+            assert_eq!(&source[span.clone()], source, "{source:?}");
+            assert_clean(source, &parser);
+            assert_eq!(next_text(&parser), None, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_pinned_result_may_follow_any_result_type() {
+        for (source, result_type) in [
+            ("func f(a: Num): Slice from(a) {}", "Slice"),
+            ("func f(a: Num): List<Num> from(a) {}", "List<Num>"),
+            ("func f(a: &Num): &Num from(a) {}", "&Num"),
+            ("func f(a: &Num): &mut Num from(a) {}", "&mut Num"),
+            ("func f(a: Num): ?Num from(a) {}", "?Num"),
+        ] {
+            let (parser, result) = run(source);
+            let (function, _) = function_of(source, &result);
+            assert_eq!(
+                return_text(source, function),
+                Some(result_type),
+                "{source:?}"
+            );
+            assert_eq!(pinned_texts(source, function), ["a"], "{source:?}");
+            assert_clean(source, &parser);
+        }
+    }
+
+    #[test]
+    fn test_pinned_borrows_come_with_type_arguments_modifiers_and_attributes() {
+        for (source, pins) in [
+            ("#x\nunsafe func f(a: &Num): &Num from(a) {}", vec!["a"]),
+            ("func f<T>(a: &T): &T from(a) {}", vec!["a"]),
+            ("func f<T: Comparable>(a: &T): &T from(a) {}", vec!["a"]),
+            (
+                "#x\n#y = 1\nunsafe func f<K, V>(a: &K, b: &V): &K from(a, b) {}",
+                vec!["a", "b"],
+            ),
+        ] {
+            let (parser, result) = run(source);
+            let (function, span) = function_of(source, &result);
+            assert_eq!(pinned_texts(source, function), pins, "{source:?}");
+            assert_eq!(&source[span.clone()], source, "{source:?}");
+            assert_clean(source, &parser);
+            assert_eq!(next_text(&parser), None, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_pinned_function_keeps_its_body() {
+        for (source, kinds) in [
+            ("func f(a: &Num): &Num from(a) {}", vec![]),
+            ("func f(a: &Num): &Num from(a) { a }", vec!["expr"]),
+            (
+                "func f(a: &Num): &Num from(a)\n{\n  var x = 1\n  a\n}",
+                vec!["var", "expr"],
+            ),
+        ] {
+            let (parser, result) = run(source);
+            let (function, span) = function_of(source, &result);
+            assert_eq!(body_kinds(function), kinds, "{source:?}");
+            assert_eq!(&source[span.clone()], source, "{source:?}");
+            assert_clean(source, &parser);
+        }
+    }
+
+    #[test]
+    fn test_the_pinned_borrows_of_neighbouring_functions_stay_apart() {
+        let source = "func f(a: &Num): &Num from(a) {}\nfunc g(b: &Num): &Num from(b) {}\nfunc h(c: &Num): &Num {}\n";
+        let mut parser = parser_for(source);
+        let statements = read_all(&mut parser);
+        assert_clean(source, &parser);
+        let pins: Vec<Vec<&str>> = statements
+            .iter()
+            .map(|(statement, _)| match statement {
+                Stmt::Function(function) => pinned_texts(source, function),
+                other => panic!("expected a function, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(pins, vec![vec!["a"], vec!["b"], vec![]]);
+    }
+
+    // ---- Pinned names that are not parameters ----
+
+    #[test]
+    fn test_a_pinned_name_with_no_parameters_is_unknown() {
+        let source = "func f(): &Num from(a) {}";
+        let (parser, result) = run(source);
+        let (function, _) = function_of(source, &result);
+        assert_eq!(messages(&parser), ["unknown parameter"]);
+        assert_eq!(label_texts(source, &parser), ["a"]);
+        assert!(function.pinned_borrows.is_empty());
+    }
+
+    // The reference requires every name to be a parameter of the same function.
+    #[test]
+    fn test_a_pinned_name_that_is_not_a_parameter_is_unknown() {
+        for (source, name, pins) in [
+            ("func f(a: &Num): &Num from(b) {}", "b", vec![]),
+            (
+                "func f(a: &Num, b: &Num): &Num from(a, z) {}",
+                "z",
+                vec!["a"],
+            ),
+            (
+                "func f(a: &Num, b: &Num): &Num from(z, a) {}",
+                "z",
+                vec!["a"],
+            ),
+        ] {
+            let (parser, result) = run(source);
+            let (function, _) = function_of(source, &result);
+            assert_eq!(messages(&parser), ["unknown parameter"], "{source:?}");
+            assert_eq!(label_texts(source, &parser), [name], "{source:?}");
+            assert_eq!(pinned_texts(source, function), pins, "{source:?}");
+        }
+    }
+
+    // A parameter named with a leading underscore is a parameter like any other.
+    #[test]
+    fn test_a_parameter_with_a_leading_underscore_can_be_pinned() {
+        for (source, pins) in [
+            ("func f(_a: &Num): &Num from(_a) {}", vec!["_a"]),
+            (
+                "func f(a: &Num, _b: &Num): &Num from(a, _b) {}",
+                vec!["a", "_b"],
+            ),
+            (
+                "func f(_a: &Num, b: &Num): &Num from(_a, b) {}",
+                vec!["_a", "b"],
+            ),
+        ] {
+            let (parser, result) = run(source);
+            let (function, _) = function_of(source, &result);
+            assert_eq!(pinned_texts(source, function), pins, "{source:?}");
+            assert_clean(source, &parser);
+        }
+    }
+
+    // ---- Pinned borrows on other kinds of function ----
+
+    // The result of a foreign function can carry a `from` clause: the clause is
+    // part of the result and a foreign function only lacks a body.
+    #[test]
+    fn test_a_foreign_function_can_pin_its_result() {
+        for (source, pins, text) in [
+            (
+                "foreign func f(a: &Num): &Num from(a)",
+                vec!["a"],
+                "foreign func f(a: &Num): &Num from(a)",
+            ),
+            (
+                "foreign func f(a: &Num, b: &Num): &Num from(a, b)",
+                vec!["a", "b"],
+                "foreign func f(a: &Num, b: &Num): &Num from(a, b)",
+            ),
+            (
+                "volatile foreign func f(a: &Num): &Num from(a)",
+                vec!["a"],
+                "volatile foreign func f(a: &Num): &Num from(a)",
+            ),
+            (
+                "foreign func f(a: &Num): &Num from(a)\nfunc g {}",
+                vec!["a"],
+                "foreign func f(a: &Num): &Num from(a)",
+            ),
+        ] {
+            let (parser, result) = run(source);
+            let (function, span) = function_of(source, &result);
+            assert!(function.is_foreign, "{source:?}");
+            assert_eq!(pinned_texts(source, function), pins, "{source:?}");
+            assert_eq!(&source[span.clone()], text, "{source:?}");
+            assert_clean(source, &parser);
+        }
+    }
+
+    // The grammar puts `from` after the result type, so a function with no
+    // result type has nothing to pin.
+    #[test]
+    fn test_a_from_clause_without_a_result_type_is_reported() {
+        for source in [
+            "func f(a: &Num) from(a) {}",
+            "unsafe func f(a: &Num) from(a) {}",
+        ] {
+            let (parser, result) = run(source);
+            function_of(source, &result);
+            assert!(!parser.diagnostics.is_empty(), "{source:?}");
+        }
+    }
+
+    // ---- Errors in the pinned list ----
+
+    #[test]
+    fn test_pinned_borrow_errors() {
+        for (source, message) in [
+            ("func f(a: &Num): &Num from {}", "expected '('"),
+            ("func f(a: &Num): &Num from a {}", "expected '('"),
+            ("func f(a: &Num): &Num from() {}", "expected parameter"),
+            ("func f(a: &Num): &Num from(5) {}", "expected parameter"),
+            (
+                "func f(a: &Num, b: &Num): &Num from(, a) {}",
+                "expected parameter",
+            ),
+            ("func f(a: &Num): &Num from(a {}", "expected ')'"),
+            (
+                "func f(a: &Num, b: &Num): &Num from(a b) {}",
+                "expected ')'",
+            ),
+            ("func f(a: &Num): &Num from(a.b) {}", "expected ')'"),
+            ("func f(a: &Num): &Num from", "expected '('"),
+            ("func f(a: &Num): &Num from(", "expected parameter"),
+            ("func f(a: &Num): &Num from(a", "expected ')'"),
+        ] {
+            let (parser, result) = run(source);
+            function_of(source, &result);
+            assert_eq!(messages(&parser)[0], message, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_doubled_comma_in_the_pinned_list_is_reported_and_skipped() {
+        let source = "func f(a: &Num, b: &Num): &Num from(a,, b) {}";
+        let (parser, result) = run(source);
+        let (function, span) = function_of(source, &result);
+        assert!(!parser.diagnostics.is_empty());
+        assert_eq!(pinned_texts(source, function), ["a", "b"]);
+        assert_eq!(&source[span.clone()], source);
+    }
+
+    #[test]
+    fn test_an_empty_pinned_list_is_one_error_and_keeps_the_body() {
+        for source in [
+            "func f(a: &Num): &Num from() { a }",
+            "func f(a: &Num): &Num from(\n) { a }",
+        ] {
+            let (parser, result) = run(source);
+            let (function, span) = function_of(source, &result);
+            assert_eq!(messages(&parser), ["expected parameter"], "{source:?}");
+            assert_eq!(body_kinds(function), ["expr"], "{source:?}");
+            assert_eq!(&source[span.clone()], source, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_an_unclosed_pinned_list_keeps_the_body() {
+        let source = "func f(a: &Num): &Num from(a { a }";
+        let (parser, result) = run(source);
+        let (function, span) = function_of(source, &result);
+        assert!(!parser.diagnostics.is_empty());
+        assert_eq!(body_kinds(function), ["expr"]);
+        assert_eq!(&source[span.clone()], source);
+    }
+
+    // A `from` with no `(` ends the function there. The body is not read, and
+    // what follows is read as separate statements.
+    #[test]
+    fn test_a_from_without_a_list_ends_the_function_at_from() {
+        for (source, kinds) in [
+            (
+                "func f(a: &Num): &Num from { a }",
+                vec!["function", "block"],
+            ),
+            (
+                "func f(a: &Num): &Num from a { a }",
+                vec!["function", "expr", "block"],
+            ),
+        ] {
+            let result = parse(source);
+            assert_eq!(result.diagnostics[0].message, "expected '('", "{source:?}");
+            let found: Vec<&str> = result
+                .module
+                .iter()
+                .map(|(statement, _)| match statement {
+                    Stmt::Function(_) => "function",
+                    Stmt::Block(_) => "block",
+                    Stmt::Expr(_) => "expr",
+                    _ => "other",
+                })
+                .collect();
+            assert_eq!(found, kinds, "{source:?}");
+            let (Stmt::Function(function), span) = &result.module[0] else {
+                panic!("{source:?}: the first statement is not a function");
+            };
+            assert!(function.body.is_empty(), "{source:?}");
+            assert!(function.pinned_borrows.is_empty(), "{source:?}");
+            assert_eq!(
+                &source[span.clone()],
+                "func f(a: &Num): &Num from",
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_a_repeated_from_clause_is_reported() {
+        let source = "func f(a: &Num): &Num from(a) from(a) {}";
+        let (parser, result) = run(source);
+        let (function, _) = function_of(source, &result);
+        assert!(!parser.diagnostics.is_empty());
+        assert_eq!(pinned_texts(source, function), ["a"]);
+    }
+
+    #[test]
+    fn test_a_pinned_function_needs_a_body_unless_it_is_foreign() {
+        for source in [
+            "func f(a: &Num): &Num from(a)",
+            "unsafe func f(a: &Num): &Num from(a)",
+        ] {
+            let (parser, result) = run(source);
+            let (function, _) = function_of(source, &result);
+            assert_eq!(
+                messages(&parser)[0],
+                "expected '{' for func 'f'",
+                "{source:?}"
+            );
+            assert_eq!(pinned_texts(source, function), ["a"], "{source:?}");
+        }
+    }
+
+    // ---- Never panics, with pinned borrows ----
+
+    #[test]
+    fn test_parse_never_panics_on_pinned_borrow_soup() {
+        check_all_sources(
+            &[
+                "func f",
+                "(a: &Num)",
+                ": &Num",
+                " from",
+                "(",
+                "a",
+                ",",
+                ")",
+                " {",
+                "}",
+                "\n",
+            ],
+            4,
+        );
+    }
+
+    const PINNED_MODULE: &str = "#a\nunsafe func f<T>(a: &T, b: &T): &T from(a, b) {\n  a\n}\nfunc g(x: &Num): &Num from(\n  x\n) {\n  x\n}\nfunc h(y: &Num): &Num from(y)\n{}\n";
+
+    #[test]
+    fn test_a_module_of_pinned_functions_is_clean() {
+        let mut parser = parser_for(PINNED_MODULE);
+        let statements = read_all(&mut parser);
+        assert_clean(PINNED_MODULE, &parser);
+        assert_eq!(statements.len(), 3);
+    }
+
+    #[test]
+    fn test_every_prefix_and_suffix_of_a_pinned_module_keeps_its_invariants() {
+        for end in 0..=PINNED_MODULE.len() {
+            let prefix = &PINNED_MODULE[..end];
+            let mut parser = parser_for(prefix);
+            let statements = read_all(&mut parser);
+            assert_invariants(prefix, &parser, &statements);
+        }
+        for start in 0..=PINNED_MODULE.len() {
+            let suffix = &PINNED_MODULE[start..];
             let mut parser = parser_for(suffix);
             let statements = read_all(&mut parser);
             assert_invariants(suffix, &parser, &statements);

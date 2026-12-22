@@ -175,6 +175,8 @@ pub enum Token {
     SelfType,
     #[token("deinit")]
     Deinit,
+    #[token("from")]
+    From,
     // -- Literals
     /// Number: integer, float, hex, scientific notation.
     #[allow(clippy::duplicated_attributes)]
