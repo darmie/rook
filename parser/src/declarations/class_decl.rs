@@ -42,6 +42,12 @@ impl Parser {
 
         // class Dog is Animal
         let superclass = if self.match_token(&Token::Is) {
+            if is_foreign {
+                let span = self.cur_span();
+                self.diagnostics
+                    .push(Diagnostic::error("foreign class can not have a superclass").with_label(span, "here"));
+                return None;
+            }
             self.skip_new_lines();
             if !self.check(&Token::Ident) {
                 let span = self.cur_span();
@@ -363,18 +369,6 @@ mod class_decl_test {
     }
 
     #[test]
-    fn test_foreign_class_with_superclass() {
-        let result = parse("foreign class Handle is Resource {}");
-        assert_clean(&result);
-        let decls = class_decls(&result);
-        assert!(decls[0].is_foreign);
-        assert_eq!(
-            decls[0].parent.as_ref().map(|(_, s)| s.clone()),
-            Some(24..32)
-        );
-    }
-
-    #[test]
     fn test_generic_class_with_superclass() {
         let result = parse("class Box<T> is Container {}");
         assert_clean(&result);
@@ -492,7 +486,6 @@ mod class_decl_test {
             "class Dog\n\nis Animal {}",
             "class Dog<T>\nis Animal {}",
             "class Dog\nis\nAnimal\n{}",
-            "foreign class Handle\nis Resource {}",
         ] {
             let result = parse(source);
             assert_clean(&result);
@@ -865,11 +858,7 @@ mod class_decl_test {
 
     #[test]
     fn test_foreign_before_view_is_reported() {
-        for source in [
-            "foreign view class A {}",
-            "foreign\nview\nclass A {}",
-            "foreign view class A is B {}",
-        ] {
+        for source in ["foreign view class A {}", "foreign\nview\nclass A {}"] {
             let result = parse(source);
             assert!(!result.diagnostics.is_empty(), "{source:?}");
             assert_eq!(class_decls(&result).len(), 1, "{source:?}");
@@ -924,6 +913,208 @@ mod class_decl_test {
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].is_view, "{source:?}");
             assert_eq!(&source[decls[0].name.1.clone()], "A", "{source:?}");
+        }
+    }
+
+    // ---- Foreign classes and `is` ----
+
+    const FOREIGN_SUPERCLASS_ERROR: &str = "foreign class can not have a superclass";
+
+    #[test]
+    fn test_a_foreign_class_with_a_superclass_is_reported() {
+        for source in [
+            "foreign class A is B {}",
+            "foreign class A\nis B {}",
+            "foreign class A\n\nis\nB {}",
+            "foreign\nclass A is B {}",
+            "foreign class A<T> is B<T> {}",
+            "foreign class A is B<T> {}",
+            "foreign class A is B {\n}",
+            "foreign class A is B is C {}",
+            "#a\nforeign class A is B {}",
+        ] {
+            let result = parse(source);
+            assert_eq!(
+                messages(&result),
+                vec![FOREIGN_SUPERCLASS_ERROR],
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_no_foreign_class_keeps_a_superclass() {
+        for source in [
+            "foreign class A is B {}",
+            "foreign class A\nis B {}",
+            "foreign class A<T> is B<T> {}",
+            "#a\nforeign class A is B {}",
+            "foreign class A is B {}\nforeign class C is D {}",
+        ] {
+            let result = parse(source);
+            assert!(
+                class_decls(&result)
+                    .iter()
+                    .all(|class| !(class.is_foreign && class.parent.is_some())),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_the_foreign_superclass_error_comes_before_any_check_of_the_name() {
+        for source in [
+            "foreign class A is {}",
+            "foreign class A is",
+            "foreign class A is\n",
+            "foreign class A is 42 {}",
+            "foreign class A is \"B\" {}",
+            "foreign class A is class B {}",
+        ] {
+            let result = parse(source);
+            assert_eq!(
+                messages(&result),
+                vec![FOREIGN_SUPERCLASS_ERROR],
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_the_label_of_the_foreign_superclass_error_is_inside_the_is_clause() {
+        for (source, clause) in [
+            ("foreign class A is B {}", "is B"),
+            ("foreign class A\nis B {}", "is B"),
+            ("foreign class A is\nB {}", "is\nB"),
+            ("foreign class A<T> is B<T> {}", "is B<T>"),
+            ("foreign class A is", "is"),
+        ] {
+            let result = parse(source);
+            let label = result.diagnostics[0].labels[0].span.clone();
+            let from = source.find(clause).expect("the source holds the clause");
+            assert!(
+                label.start >= from && label.end <= from + clause.len(),
+                "{source:?}: {label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_a_foreign_class_without_is_is_still_read() {
+        for (source, args) in [
+            ("foreign class A {}", 0),
+            ("foreign class A\n{}", 0),
+            ("foreign class A<T> {}", 1),
+            ("foreign class A<K, V> {\n}", 2),
+            ("#a\nforeign class A {}", 0),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert!(decls[0].is_foreign, "{source:?}");
+            assert!(decls[0].parent.is_none(), "{source:?}");
+            assert_eq!(decls[0].type_args.len(), args, "{source:?}");
+            assert_eq!(module_texts(source, &result), vec![source], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_class_that_is_not_foreign_may_still_have_a_superclass() {
+        for source in [
+            "class A is B {}",
+            "class A\nis B {}",
+            "class A<T> is B<T> {}",
+            "view class A is B {}",
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            assert!(!decls[0].is_foreign, "{source:?}");
+            assert!(decls[0].parent.is_some(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_recovery_after_a_foreign_class_with_a_superclass() {
+        // (is_view, is_foreign, has a superclass) of the classes that are read.
+        for (source, expected) in [
+            (
+                "foreign class A is B {}\nclass C {}",
+                vec![(false, false, false)],
+            ),
+            (
+                "foreign class A is B {}\nclass C is D {}",
+                vec![(false, false, true)],
+            ),
+            (
+                "foreign class A is B {}\nforeign class C {}",
+                vec![(false, true, false)],
+            ),
+            (
+                "foreign class A is B {}\nview class C {}",
+                vec![(true, false, false)],
+            ),
+            (
+                "#a\nforeign class A is B {}\nclass C {}",
+                vec![(false, false, false)],
+            ),
+            (
+                "class A {}\nforeign class B is C {}\nclass D {}",
+                vec![(false, false, false), (false, false, false)],
+            ),
+        ] {
+            let result = parse(source);
+            assert_eq!(
+                messages(&result),
+                vec![FOREIGN_SUPERCLASS_ERROR],
+                "{source:?}"
+            );
+            let decls = class_decls(&result);
+            let found: Vec<_> = decls
+                .iter()
+                .map(|class| (class.is_view, class.is_foreign, class.parent.is_some()))
+                .collect();
+            assert_eq!(found, expected, "{source:?}");
+            assert!(
+                decls.iter().all(|class| class.attributes.is_empty()),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_two_foreign_classes_with_superclasses_are_both_reported() {
+        let result = parse("foreign class A is B {}\nforeign class C is D {}");
+        assert_eq!(
+            messages(&result),
+            vec![FOREIGN_SUPERCLASS_ERROR, FOREIGN_SUPERCLASS_ERROR]
+        );
+        assert!(class_decls(&result).is_empty());
+    }
+
+    #[test]
+    fn test_foreign_view_with_a_superclass_reports_both_problems() {
+        let result = parse("foreign view class A is B {}");
+        let found = messages(&result);
+        assert!(found.contains(&FOREIGN_SUPERCLASS_ERROR), "{found:?}");
+        assert!(found.contains(&"unexpected 'view' modifier"), "{found:?}");
+    }
+
+    // Every prefix and suffix of a source with foreign classes that have a
+    // superclass is read without a panic, and every span lies inside the cut.
+    #[test]
+    fn test_every_cut_of_a_foreign_class_with_a_superclass_is_read_without_a_panic() {
+        let source =
+            "#a\nforeign class A<T> is B<T> {}\nclass C is D {}\nforeign\nclass E\nis F {}\n";
+        for at in 0..=source.len() {
+            if !source.is_char_boundary(at) {
+                continue;
+            }
+            for cut in [&source[..at], &source[at..]] {
+                let result = parse(cut);
+                module_texts(cut, &result);
+            }
         }
     }
 

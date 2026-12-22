@@ -691,8 +691,8 @@ mod parser_tests {
     }
 
     #[test]
-    fn test_attributes_on_a_foreign_generic_class_with_a_superclass() {
-        let source = "#link = \"c\"\n#align = 64\nforeign class Buffer<T> is Resource<T> {}";
+    fn test_attributes_on_a_foreign_generic_class() {
+        let source = "#link = \"c\"\n#align = 64\nforeign class Buffer<T> {}";
         let result = parse(source);
         assert_clean(&result);
         let decls = class_decls(&result);
@@ -701,9 +701,7 @@ mod parser_tests {
         assert!(decl.is_foreign);
         assert_eq!(name_text(source, decl), "Buffer");
         assert_eq!(type_arg_texts(source, &decl.type_args), ["T"]);
-        let parent = parent_of(decl);
-        assert_eq!(&source[parent.name.1.clone()], "Resource");
-        assert_eq!(type_arg_texts(source, &parent.type_args), ["T"]);
+        assert!(decl.parent.is_none());
 
         assert_eq!(attribute_names(source, decl), ["link", "align"]);
         let expected = [
@@ -723,7 +721,7 @@ mod parser_tests {
     #[test]
     fn test_every_attribute_kind_before_one_class() {
         let source = "#flag\n#key = \"v\"\n#list = [1, [2, 3]]\n#group(a, b = 1)\n#!runtime\n\
-            foreign class Box<T> is Base<T> {}";
+            foreign class Box<T> {}";
         let result = parse(source);
         assert_clean(&result);
         let decls = class_decls(&result);
@@ -752,7 +750,7 @@ mod parser_tests {
 
         assert!(decl.is_foreign);
         assert_eq!(type_arg_texts(source, &decl.type_args), ["T"]);
-        assert_eq!(type_arg_texts(source, &parent_of(decl).type_args), ["T"]);
+        assert!(decl.parent.is_none());
         assert_eq!(module_texts(source, &result), [source]);
     }
 
@@ -881,7 +879,7 @@ mod parser_tests {
 
     const SEVERAL_CLASSES: &str = "#a\nclass A {}\n\
         class B<T> {}\n\
-        #c\n#d = 1\nforeign class C<T> is B<T> {}\n\n\
+        #c\n#d = 1\nforeign class C<T> {}\n\n\
         #!e\n#f(x, y = 2)\nclass D is C<Num> {}\n";
 
     #[test]
@@ -903,10 +901,8 @@ mod parser_tests {
         let foreign: Vec<bool> = decls.iter().map(|c| c.is_foreign).collect();
         assert_eq!(foreign, [false, false, true, false]);
         assert_eq!(type_arg_texts(source, &decls[1].type_args), ["T"]);
-        assert_eq!(
-            type_arg_texts(source, &parent_of(decls[2]).type_args),
-            ["T"]
-        );
+        assert_eq!(type_arg_texts(source, &decls[2].type_args), ["T"]);
+        assert!(decls[2].parent.is_none());
         assert_eq!(
             type_arg_texts(source, &parent_of(decls[3]).type_args),
             ["Num"]
@@ -930,7 +926,7 @@ mod parser_tests {
             [
                 "#a\nclass A {}",
                 "class B<T> {}",
-                "#c\n#d = 1\nforeign class C<T> is B<T> {}",
+                "#c\n#d = 1\nforeign class C<T> {}",
                 "#!e\n#f(x, y = 2)\nclass D is C<Num> {}",
             ]
         );
@@ -1162,7 +1158,7 @@ mod parser_tests {
     const BROKEN_ATTRIBUTES: [&str; 3] = ["#\n", "#a =\n", "#g(a b)\n"];
     const VALID_CLASSES: [&str; 6] = [
         "class A {}",
-        "foreign class A<T> is B<T> {}",
+        "foreign class A<T> {}",
         "class A<K, V> {}",
         "class A is B {}",
         "class A\n{\n}",
@@ -1274,7 +1270,7 @@ mod parser_tests {
 
     const RICH_MODULE: &str = "/// about\n#doc(brief = \"sum é\", tags = [a, [b]])\n\
         #!rt = 0x1F\n#plain\n#key = \"日本\"\n\
-        foreign class Map<K, V> is Base<K> {}\n\n\
+        foreign class Map<K, V> {}\n\n\
         #a\nclass Dog\nis Animal<T>\n{\n}\n";
 
     #[test]

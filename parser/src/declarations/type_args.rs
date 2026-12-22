@@ -273,13 +273,13 @@ mod type_args_test {
     }
 
     #[test]
-    fn test_foreign_generic_class_with_generic_superclass() {
+    fn test_a_foreign_generic_class_can_not_have_a_generic_superclass() {
         let result = parse("foreign class Buffer<T> is Resource<T> {}");
-        assert_clean(&result);
-        let decls = class_decls(&result);
-        assert!(decls[0].is_foreign);
-        assert_eq!(decls[0].type_args.len(), 1);
-        assert_eq!(parent_of(decls[0]).type_args.len(), 1);
+        assert_eq!(
+            messages(&result),
+            vec!["foreign class can not have a superclass"]
+        );
+        assert!(class_decls(&result).iter().all(|c| c.parent.is_none()));
     }
 
     #[test]
