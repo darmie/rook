@@ -230,7 +230,12 @@ mod attributes_test {
     /// Runs `parse_attributes` on the tokens of `source` and keeps the parser,
     /// so a test can see where the cursor stopped.
     fn parse_attrs(source: &str) -> Parsed {
-        let mut parser = Parser::new(Interner::new());
+        parse_attrs_with(Interner::new(), source)
+    }
+
+    /// Like `parse_attrs`, with an interner the caller supplies.
+    fn parse_attrs_with(interner: Interner, source: &str) -> Parsed {
+        let mut parser = Parser::new(interner);
         let (tokens, docs, diagnostics) = lex(source);
         parser.tokens = tokens;
         parser.docs = docs;
@@ -245,7 +250,12 @@ mod attributes_test {
     }
 
     fn parse_all(source: &str) -> ParserResult {
-        Parser::new(Interner::new()).parse(source)
+        parse_all_with(Interner::new(), source)
+    }
+
+    /// Like `parse_all`, with an interner the caller supplies.
+    fn parse_all_with(interner: Interner, source: &str) -> ParserResult {
+        Parser::new(interner).parse(source)
     }
 
     /// Parses `source` and expects no diagnostics and exactly one attribute.
@@ -1688,13 +1698,19 @@ mod attributes_test {
     }
 
     fn check_source(source: &str) {
-        let parsed = parse_attrs(source);
+        check_source_with(Interner::new(), source);
+    }
+
+    /// `check_source` with an interner the caller supplies and gets back, so a
+    /// test that checks many sources builds the interner once.
+    fn check_source_with(interner: Interner, source: &str) -> Interner {
+        let parsed = parse_attrs_with(interner, source);
         assert_parse_invariants(source, &parsed);
         if parsed.diagnostics.is_empty() {
             assert_clean_parse_invariants(source, &parsed);
         }
 
-        let result = parse_all(source);
+        let result = parse_all_with(parsed.parser.interner, source);
         for diagnostic in &result.diagnostics {
             for label in &diagnostic.labels {
                 assert!(
@@ -1710,24 +1726,31 @@ mod attributes_test {
                 "statement span {span:?} outside {source:?}"
             );
         }
+        result.interner
     }
 
     /// Runs `check_source` on every concatenation of up to `depth` pieces.
     fn check_all_sources(pieces: &[&str], depth: usize) {
-        fn walk(pieces: &[&str], source: &mut String, depth: usize) {
-            check_source(source);
+        fn walk(
+            pieces: &[&str],
+            source: &mut String,
+            depth: usize,
+            interner: Interner,
+        ) -> Interner {
+            let mut interner = check_source_with(interner, source);
             if depth == 0 {
-                return;
+                return interner;
             }
             for piece in pieces {
                 let length = source.len();
                 source.push_str(piece);
-                walk(pieces, source, depth - 1);
+                interner = walk(pieces, source, depth - 1, interner);
                 source.truncate(length);
             }
+            interner
         }
 
-        walk(pieces, &mut String::new(), depth);
+        walk(pieces, &mut String::new(), depth, Interner::new());
     }
 
     #[test]

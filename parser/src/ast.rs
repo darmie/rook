@@ -478,11 +478,13 @@ pub enum Stmt {
 
 #[cfg(test)]
 mod ast_tests {
-    use super::*;
+    use rook_common::symbol_from_usize;
+
+use super::*;
     use std::fmt::Debug;
 
-    fn sym(n: u32) -> SymbolId {
-        SymbolId::from_raw(n)
+    fn sym(n: usize) -> SymbolId {
+      symbol_from_usize(n)
     }
 
     fn at<T>(value: T, start: usize, end: usize) -> Spanned<T> {
@@ -497,7 +499,7 @@ mod ast_tests {
         Box::new(sp(expr))
     }
 
-    fn ident(n: u32) -> Spanned<Expr> {
+    fn ident(n: usize) -> Spanned<Expr> {
         sp(Expr::Ident(sym(n)))
     }
 
@@ -505,14 +507,14 @@ mod ast_tests {
         Box::new(sp(Stmt::Break))
     }
 
-    fn param(n: u32) -> Spanned<Parameter> {
+    fn param(n: usize) -> Spanned<Parameter> {
         sp(Parameter {
             name: sp(sym(n)),
             param_type: None,
         })
     }
 
-    fn flag(n: u32) -> Attribute {
+    fn flag(n: usize) -> Attribute {
         Attribute {
             name: sp(sym(n)),
             body: AttributeBody::Flag,
@@ -521,7 +523,7 @@ mod ast_tests {
         }
     }
 
-    fn method(n: u32) -> Method {
+    fn method(n: usize) -> Method {
         Method {
             name: sp(sym(n)),
             signature: MethodSig::Named {
@@ -542,7 +544,7 @@ mod ast_tests {
         }
     }
 
-    fn class(n: u32) -> ClassDecl {
+    fn class(n: usize) -> ClassDecl {
         ClassDecl {
             name: sp(sym(n)),
             parent: None,
@@ -554,7 +556,7 @@ mod ast_tests {
         }
     }
 
-    fn var(n: u32) -> Stmt {
+    fn var(n: usize) -> Stmt {
         Stmt::Var {
             name: sp(sym(n)),
             initializer: None,
@@ -1360,7 +1362,7 @@ mod ast_tests {
 
     #[test]
     fn bound_names_and_bindings_matter() {
-        let bound = |n: u32, binding: Type| Type::Bound {
+        let bound = |n: usize, binding: Type| Type::Bound {
             name: sp(sym(n)),
             binding: Box::new(sp(binding)),
         };
@@ -1493,7 +1495,7 @@ mod ast_tests {
 
     #[test]
     fn class_method_order_matters() {
-        let make = |order: [u32; 2]| ClassDecl {
+        let make = |order: [usize; 2]| ClassDecl {
             methods: order.iter().map(|&n| sp(method(n))).collect(),
             ..class(1)
         };
@@ -1506,7 +1508,7 @@ mod ast_tests {
     #[test]
     fn attribute_bodies_are_distinct() {
         let value = |lit| AttributeBody::Value(sp(lit));
-        let group = |pairs: Vec<(u32, AttributeLiteral)>| {
+        let group = |pairs: Vec<(usize, AttributeLiteral)>| {
             AttributeBody::Group(
                 pairs
                     .into_iter()
@@ -1646,12 +1648,12 @@ mod ast_tests {
 
     #[test]
     fn import_forms_are_distinct() {
-        let import = |alias: Option<u32>, names: Vec<ImportName>| Stmt::Import {
+        let import = |alias: Option<usize>, names: Vec<ImportName>| Stmt::Import {
             module: sp("geometry".into()),
             module_alias: alias.map(|n| sp(sym(n))),
             names,
         };
-        let name = |n: u32, alias: Option<u32>| ImportName {
+        let name = |n: usize, alias: Option<usize>| ImportName {
             name: sp(sym(n)),
             alias: alias.map(|a| sp(sym(a))),
         };
@@ -1699,7 +1701,11 @@ mod ast_tests {
     #[test]
     fn debug_output_names_variants_and_symbols() {
         assert_eq!(format!("{:?}", Expr::Null), "Null");
-        assert_eq!(format!("{:?}", Expr::Ident(sym(3))), "Ident(SymbolId(3))");
+        let symbol = sym(3);
+        assert_eq!(
+            format!("{:?}", Expr::Ident(symbol)),
+            format!("Ident({symbol:?})")
+        );
         assert_eq!(format!("{:?}", MethodOps::TripleDot), "TripleDot");
         let text = format!(
             "{:?}",

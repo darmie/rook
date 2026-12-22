@@ -144,8 +144,13 @@ mod expression_test {
     // ---- Helpers ----
 
     fn parser_for(source: &str) -> Parser {
+        parser_with(Interner::new(), source)
+    }
+
+    /// Like `parser_for`, with an interner the caller supplies.
+    fn parser_with(interner: Interner, source: &str) -> Parser {
         let (tokens, docs, errors) = lex(source);
-        let mut parser = Parser::new(Interner::new());
+        let mut parser = Parser::new(interner);
         parser.tokens = tokens;
         parser.docs = docs;
         parser.diagnostics = errors;
@@ -212,7 +217,12 @@ mod expression_test {
     /// Reads expressions to the end of input, skipping one token after each
     /// `None`.
     fn read_through(source: &str) -> Vec<Spanned<Expr>> {
-        let mut parser = parser_for(source);
+        read_through_with(Interner::new(), source).0
+    }
+
+    /// `read_through` with an interner the caller supplies and gets back.
+    fn read_through_with(interner: Interner, source: &str) -> (Vec<Spanned<Expr>>, Interner) {
+        let mut parser = parser_with(interner, source);
         let mut found = Vec::new();
         while !parser.is_at_end() {
             match parser.parse_expression() {
@@ -223,7 +233,7 @@ mod expression_test {
                 None => {}
             }
         }
-        found
+        (found, parser.interner)
     }
 
     /// Every expression lies inside the source and starts after the one
@@ -1025,13 +1035,16 @@ mod expression_test {
             "=",
             "99999999999999999999",
         ];
+        let mut interner = Interner::new();
         let mut count = 0;
         for a in TOKENS {
             for b in TOKENS {
                 for c in TOKENS {
                     for d in TOKENS {
                         let source = format!("{a} {b} {c} {d}");
-                        assert_spans_in_order(&source, &read_through(&source));
+                        let (found, next) = read_through_with(interner, &source);
+                        interner = next;
+                        assert_spans_in_order(&source, &found);
                         count += 1;
                     }
                 }

@@ -323,8 +323,13 @@ mod type_expression_test {
     }
 
     fn run_as(source: &str, is_type_arg: bool) -> Outcome {
+        run_as_with(Interner::new(), source, is_type_arg).0
+    }
+
+    /// `run_as` with an interner the caller supplies and gets back.
+    fn run_as_with(interner: Interner, source: &str, is_type_arg: bool) -> (Outcome, Interner) {
         let (lexemes, _docs, errors) = lex(source);
-        let mut parser = Parser::new(Interner::new());
+        let mut parser = Parser::new(interner);
         parser.tokens = lexemes;
         parser.diagnostics = errors;
         let ty = parser.type_expression(is_type_arg);
@@ -332,11 +337,14 @@ mod type_expression_test {
             .peek_lexeme()
             .map(|lexeme| source[lexeme.span.start..].to_string())
             .unwrap_or_default();
-        Outcome {
-            ty,
-            diagnostics: parser.diagnostics,
-            rest,
-        }
+        (
+            Outcome {
+                ty,
+                diagnostics: parser.diagnostics,
+                rest,
+            },
+            parser.interner,
+        )
     }
 
     /// Like `run`, but fails the test when the parser does not return. A
@@ -527,7 +535,14 @@ mod type_expression_test {
 
     /// Runs one source and checks what must hold whatever it contains.
     fn check_source(source: &str) {
-        check_outcome(source, &run(source));
+        check_source_with(Interner::new(), source);
+    }
+
+    /// `check_source` with an interner the caller supplies and gets back.
+    fn check_source_with(interner: Interner, source: &str) -> Interner {
+        let (outcome, interner) = run_as_with(interner, source, false);
+        check_outcome(source, &outcome);
+        interner
     }
 
     /// `check_source` for sources with a dot.
@@ -817,8 +832,9 @@ mod type_expression_test {
             sources.extend(next.iter().cloned());
             layer = next;
         }
+        let mut interner = Interner::new();
         for source in &sources {
-            check_source(source);
+            interner = check_source_with(interner, source);
         }
     }
 

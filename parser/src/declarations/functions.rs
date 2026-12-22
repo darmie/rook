@@ -288,8 +288,13 @@ mod function_test {
     // ---- Helpers ----
 
     fn parser_for(source: &str) -> Parser {
+        parser_with(Interner::new(), source)
+    }
+
+    /// Like `parser_for`, with an interner the caller supplies.
+    fn parser_with(interner: Interner, source: &str) -> Parser {
         let (tokens, docs, errors) = lex(source);
-        let mut parser = Parser::new(Interner::new());
+        let mut parser = Parser::new(interner);
         parser.tokens = tokens;
         parser.docs = docs;
         parser.diagnostics = errors;
@@ -412,22 +417,29 @@ mod function_test {
     }
 
     fn check_all_sources(pieces: &[&str], depth: usize) {
-        fn walk(pieces: &[&str], source: &mut String, depth: usize) {
-            let mut parser = parser_for(source);
+        fn walk(
+            pieces: &[&str],
+            source: &mut String,
+            depth: usize,
+            interner: Interner,
+        ) -> Interner {
+            let mut parser = parser_with(interner, source);
             let statements = read_all(&mut parser);
             assert_invariants(source, &parser, &statements);
+            let mut interner = parser.interner;
             if depth == 0 {
-                return;
+                return interner;
             }
             for piece in pieces {
                 let length = source.len();
                 source.push_str(piece);
-                walk(pieces, source, depth - 1);
+                interner = walk(pieces, source, depth - 1, interner);
                 source.truncate(length);
             }
+            interner
         }
 
-        walk(pieces, &mut String::new(), depth);
+        walk(pieces, &mut String::new(), depth, Interner::new());
     }
 
     // ---- What is not a function ----

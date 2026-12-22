@@ -397,6 +397,12 @@ mod parser_tests {
         Parser::new(Interner::new()).parse(source)
     }
 
+    /// Like `parse`, with an interner the caller supplies. A test that reads
+    /// many sources builds the interner once and takes it back from each result.
+    pub(crate) fn parse_with(interner: Interner, source: &str) -> ParserResult {
+        Parser::new(interner).parse(source)
+    }
+
     pub(crate) fn class_decls(result: &ParserResult) -> Vec<&crate::ast::ClassDecl> {
         result
             .module
@@ -1241,20 +1247,28 @@ mod parser_tests {
 
     /// Runs the module invariants on every concatenation of up to `depth` pieces.
     fn check_all_module_sources(pieces: &[&str], depth: usize) {
-        fn walk(pieces: &[&str], source: &mut String, depth: usize) {
-            assert_module_invariants(source, &parse(source));
+        fn walk(
+            pieces: &[&str],
+            source: &mut String,
+            depth: usize,
+            interner: Interner,
+        ) -> Interner {
+            let result = parse_with(interner, source);
+            assert_module_invariants(source, &result);
+            let mut interner = result.interner;
             if depth == 0 {
-                return;
+                return interner;
             }
             for piece in pieces {
                 let length = source.len();
                 source.push_str(piece);
-                walk(pieces, source, depth - 1);
+                interner = walk(pieces, source, depth - 1, interner);
                 source.truncate(length);
             }
+            interner
         }
 
-        walk(pieces, &mut String::new(), depth);
+        walk(pieces, &mut String::new(), depth, Interner::new());
     }
 
     #[test]

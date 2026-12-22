@@ -3,13 +3,17 @@
 use crate::SymbolId;
 
 #[derive(Debug)]
-pub struct Interner {}
+pub struct Interner {
+    inner: lasso::ThreadedRodeo
+}
 
 impl Interner {
     pub fn new() -> Self {
-        Self {}
+        Self {
+            inner: lasso::ThreadedRodeo::new()
+        }
     }
-    pub fn intern(&mut self, _string: &str) -> SymbolId {
-        SymbolId(0)
+    pub fn intern(&mut self, string: &str) -> SymbolId {
+        self.inner.get_or_intern(string)
     }
 }

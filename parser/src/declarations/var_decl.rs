@@ -87,7 +87,8 @@ impl Parser {
 mod var_decl_test {
     use crate::ParserResult;
     use crate::ast::{Expr, Stmt};
-    use crate::parser_tests::{assert_clean, messages, module_texts, parse};
+    use crate::parser_tests::{assert_clean, messages, module_texts, parse, parse_with};
+    use rook_common::interner::Interner;
     use rook_common::{Span, Spanned};
 
     const NAME_ERROR: &str = "expected variable name";
@@ -1144,14 +1145,16 @@ mod var_decl_test {
         const TOKENS: [&str; 14] = [
             "var", "x", "y", "#", "a", "=", "1", "\n", "class", "A", "{", "}", "(", "_",
         ];
+        let mut interner = Interner::new();
         let mut count = 0;
         for a in TOKENS {
             for b in TOKENS {
                 for c in TOKENS {
                     for d in TOKENS {
                         let source = format!("{a} {b} {c} {d}");
-                        let result = parse(&source);
+                        let result = parse_with(interner, &source);
                         assert_module_invariants(&source, &result);
+                        interner = result.interner;
                         count += 1;
                     }
                 }
@@ -1179,14 +1182,16 @@ mod var_decl_test {
         const TOKENS: [&str; 12] = [
             "var", "x", "=", "42", "\"s\"", "y", ":", "A", "<", ">", "\n", "_",
         ];
+        let mut interner = Interner::new();
         let mut count = 0;
         for a in TOKENS {
             for b in TOKENS {
                 for c in TOKENS {
                     for d in TOKENS {
                         let source = format!("{a} {b} {c} {d}");
-                        let result = parse(&source);
+                        let result = parse_with(interner, &source);
                         assert_module_invariants(&source, &result);
+                        interner = result.interner;
                         count += 1;
                     }
                 }
