@@ -238,7 +238,7 @@ mod type_args_test {
         assert_clean(&result);
         let decls = class_decls(&result);
         let parent = parent_of(decls[0]);
-        assert_eq!(parent.name.1, 13..19);
+        assert_eq!(parent.path[0].1, 13..19);
         assert_eq!(arg_spans(&parent.type_args), vec![20..21]);
         assert!(decls[0].type_args.is_empty());
     }
@@ -249,7 +249,7 @@ mod type_args_test {
         assert_clean(&result);
         let decls = class_decls(&result);
         let parent = parent_of(decls[0]);
-        assert_eq!(parent.name.1, 14..19);
+        assert_eq!(parent.path[0].1, 14..19);
         assert_eq!(arg_spans(&parent.type_args), vec![20..21, 23..24, 26..27]);
     }
 
@@ -268,7 +268,7 @@ mod type_args_test {
         let decls = class_decls(&result);
         assert_eq!(arg_spans(&decls[0].type_args), vec![10..11, 13..14]);
         let parent = parent_of(decls[0]);
-        assert_eq!(parent.name.1, 19..28);
+        assert_eq!(parent.path[0].1, 19..28);
         assert_eq!(arg_spans(&parent.type_args), vec![29..30]);
     }
 
@@ -538,7 +538,7 @@ mod type_args_test {
         assert_eq!(arg_spans(&decls[0].type_args), vec![10..11, 13..14]);
         assert_eq!(kinds(&decls[0].type_args), vec!["Integer(8)", "type"]);
         let parent = parent_of(decls[0]);
-        assert_eq!(parent.name.1, 19..25);
+        assert_eq!(parent.path[0].1, 19..25);
         assert_eq!(arg_spans(&parent.type_args), vec![26..29]);
         assert_eq!(kinds(&parent.type_args), vec!["Str(\"x\")"]);
     }

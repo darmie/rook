@@ -1,24 +1,27 @@
 use rook_common::Spanned;
 use rook_diagnostics::Diagnostic;
 
-use crate::{Parser, ast::{self, Attribute, Stmt, SuperClassDecl}, lexer::Token};
+use crate::{
+    Parser,
+    ast::{self, Attribute, Stmt, Type},
+    lexer::Token,
+};
 
 impl Parser {
-    pub (crate) fn class_decl(
+    pub(crate) fn class_decl(
         &mut self,
         start: usize,
         attributes: Vec<Spanned<Attribute>>,
-        is_view:bool,
+        is_view: bool,
         is_foreign: bool,
     ) -> Option<Spanned<Stmt>> {
         self.skip_new_lines();
-       
-        if !self.check(&Token::Class){
-            return None
+
+        if !self.check(&Token::Class) {
+            return None;
         } else {
             self.advance();
             self.skip_new_lines();
-       
         }
         if !self.check(&Token::Ident) {
             let span = self.cur_span();
@@ -44,36 +47,40 @@ impl Parser {
         let superclass = if self.match_token(&Token::Is) {
             if is_foreign {
                 let span = self.cur_span();
-                self.diagnostics
-                    .push(Diagnostic::error("foreign class can not have a superclass").with_label(span, "here"));
+                self.diagnostics.push(
+                    Diagnostic::error("foreign class can not have a superclass")
+                        .with_label(span, "here"),
+                );
                 return None;
             }
             self.skip_new_lines();
-            if !self.check(&Token::Ident) {
-                let span = self.cur_span();
-                self.diagnostics
-                    .push(Diagnostic::error("expected superclass name").with_label(span, "here"));
-                return None;
-            }
-            self.advance();
-
-            let s_class_name = self.previous().text.clone();
-            let s_class_name_span = self.previous().span.clone();
-            let s_class_sym = self.interner.intern(&s_class_name);
-
-            let s_type_args = if self.check(&Token::Lt) {
-                self.parse_type_args()
-            } else {
-                Vec::new()
-            };
-
-            Some((
-                SuperClassDecl {
-                    name: (s_class_sym, s_class_name_span.clone()),
-                    type_args: s_type_args,
+            match self.type_expression(false) {
+                Some((t, pos)) => match t {
+                    Type::Path { .. } => {
+                        if let Some(with_binding) = self.with_binding_expression((t.clone(), pos.clone()), pos.start){
+                            Some(with_binding)
+                        }else {
+                            
+                            Some((t, pos))
+                        }
+                    },
+                    _ => {
+                        let span = self.prev_span();
+                        self.diagnostics.push(
+                            Diagnostic::error("invalid superclass type")
+                                .with_label(span, "here")
+                                .with_note("Provide a class name or path"),
+                        );
+                        None
+                    }
                 },
-                s_class_name_span.start..self.prev_span().end,
-            ))
+                None => {
+                    let span = self.cur_span();
+                    self.diagnostics
+                        .push(Diagnostic::error("expected superclass").with_label(span, "here"));
+                    None
+                }
+            }
         } else {
             None
         };
@@ -106,12 +113,12 @@ impl Parser {
 #[cfg(test)]
 mod class_decl_test {
     use crate::Parser;
-    use crate::ast::Stmt;
+    use crate::ast::{Stmt, Type};
     use crate::parser_tests::{
         arg_spans, assert_clean, class_decls, messages, module_texts, parent_of, parse,
         statement_kinds,
     };
-    use rook_common::interner::Interner;
+    use rook_common::{Spanned, interner::Interner};
 
     // ---- Class declarations ----
 
@@ -412,32 +419,49 @@ mod class_decl_test {
     }
 
     #[test]
-    fn test_missing_superclass_name() {
-        // After a rejected `class`, the `Animal` is an expression statement and
-        // the `{}` is an empty block statement.
-        for (source, kinds) in [
-            ("class Dog is {}", vec![]),
-            ("class Dog is 42 {}", vec!["block"]),
-            ("class Dog is \"A\" {}", vec!["block"]),
-            ("class Dog is class Animal {}", vec!["expr", "block"]),
-        ] {
-            let result = parse(source);
-            assert_eq!(
-                messages(&result),
-                vec!["expected superclass name"],
-                "{source}"
-            );
-            assert_eq!(statement_kinds(&result), kinds, "{source}");
-        }
+    fn test_missing_superclass() {
+        // A class whose superclass is missing is still read, without a parent.
         let result = parse("class Dog is {}");
+        assert_eq!(messages(&result), vec!["expected superclass"]);
         assert_eq!(result.diagnostics[0].labels[0].span, 13..14);
+        assert_eq!(statement_kinds(&result), vec!["class"]);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 1);
+        assert!(decls[0].parent.is_none());
     }
 
     #[test]
-    fn test_missing_superclass_name_at_end_of_input() {
+    fn test_a_superclass_that_is_not_a_type_is_reported() {
+        for (source, first) in [
+            ("class Dog is 42 {}", "invalid type expression"),
+            ("class Dog is \"A\" {}", "invalid type expression"),
+            ("class Dog is class Animal {}", "expected superclass"),
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result)[0], first, "{source}");
+            assert!(
+                messages(&result).contains(&"expected superclass"),
+                "{source}"
+            );
+            let decls = class_decls(&result);
+            assert_eq!(decls[0].name.1, 6..9, "{source}");
+            assert!(decls[0].parent.is_none(), "{source}");
+        }
+    }
+
+    #[test]
+    fn test_missing_superclass_at_end_of_input() {
         let result = parse("class Dog is");
-        assert_eq!(messages(&result), vec!["expected superclass name"]);
+        assert_eq!(
+            messages(&result),
+            vec![
+                "expected superclass",
+                "expected '{' after class name",
+                "expected '}' after class body",
+            ]
+        );
         assert_eq!(result.diagnostics[0].labels[0].span, 12..12);
+        assert!(class_decls(&result)[0].parent.is_none());
     }
 
     #[test]
@@ -469,12 +493,14 @@ mod class_decl_test {
     }
 
     #[test]
-    fn test_recovery_after_a_missing_superclass_name() {
+    fn test_recovery_after_a_missing_superclass() {
         let result = parse("class Dog is {}\nclass B {}");
-        assert_eq!(messages(&result), vec!["expected superclass name"]);
+        assert_eq!(messages(&result), vec!["expected superclass"]);
         let decls = class_decls(&result);
-        assert_eq!(decls.len(), 1);
-        assert_eq!(decls[0].name.1, 22..23);
+        assert_eq!(decls.len(), 2);
+        assert_eq!(decls[0].name.1, 6..9);
+        assert_eq!(decls[1].name.1, 22..23);
+        assert!(decls.iter().all(|class| class.parent.is_none()));
     }
 
     // ---- Newline before `is` ----
@@ -501,7 +527,7 @@ mod class_decl_test {
         assert_clean(&result);
         let decls = class_decls(&result);
         assert_eq!(decls[0].name.1, 6..9);
-        assert_eq!(parent_of(decls[0]).name.1, 13..19);
+        assert_eq!(parent_of(decls[0]).path[0].1, 13..19);
         assert_eq!(result.module[0].1, 0..22);
     }
 
@@ -512,7 +538,7 @@ mod class_decl_test {
         let decls = class_decls(&result);
         assert_eq!(arg_spans(&decls[0].type_args), vec![10..11]);
         let parent = parent_of(decls[0]);
-        assert_eq!(parent.name.1, 16..22);
+        assert_eq!(parent.path[0].1, 16..22);
         assert_eq!(arg_spans(&parent.type_args), vec![23..24]);
     }
 
@@ -526,10 +552,11 @@ mod class_decl_test {
     }
 
     #[test]
-    fn test_missing_superclass_name_after_a_newline() {
+    fn test_missing_superclass_after_a_newline() {
         let result = parse("class Dog\nis {}");
-        assert_eq!(messages(&result), vec!["expected superclass name"]);
+        assert_eq!(messages(&result), vec!["expected superclass"]);
         assert_eq!(result.diagnostics[0].labels[0].span, 13..14);
+        assert!(class_decls(&result)[0].parent.is_none());
     }
 
     #[test]
@@ -773,13 +800,22 @@ mod class_decl_test {
         for (source, message, span) in [
             ("class view {}", "expected class name", 6..10),
             ("foreign class view {}", "expected class name", 14..18),
-            ("class A is view {}", "expected superclass name", 11..15),
         ] {
             let result = parse(source);
             assert_eq!(messages(&result), vec![message], "{source}");
             assert_eq!(result.diagnostics[0].labels[0].span, span, "{source}");
             assert!(class_decls(&result).is_empty(), "{source}");
         }
+    }
+
+    #[test]
+    fn test_view_is_not_a_superclass_name() {
+        let result = parse("class A is view {}");
+        assert_eq!(messages(&result)[0], "expected superclass");
+        assert_eq!(result.diagnostics[0].labels[0].span, 11..15);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 1);
+        assert!(decls[0].parent.is_none());
     }
 
     #[test]
@@ -1134,6 +1170,275 @@ mod class_decl_test {
                 let result = parse(cut);
                 module_texts(cut, &result);
             }
+        }
+    }
+    // ---- The superclass is a path type ----
+
+    /// The source text of each type that a `with` chain joins, left to right.
+    fn with_texts<'a>(source: &'a str, ty: &Spanned<Type>) -> Vec<&'a str> {
+        match &ty.0 {
+            Type::With { left, binding } => {
+                let mut texts = with_texts(source, left);
+                texts.extend(with_texts(source, binding));
+                texts
+            }
+            _ => vec![&source[ty.1.clone()]],
+        }
+    }
+
+    #[test]
+    fn test_a_superclass_may_be_a_dotted_path() {
+        let result = parse("class A is geo.Base<T> {}");
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        let parent = parent_of(decls[0]);
+        let segments: Vec<_> = parent.path.iter().map(|(_, span)| span.clone()).collect();
+        assert_eq!(segments, vec![11..14, 15..19]);
+        assert_eq!(arg_spans(parent.type_args), vec![20..21]);
+        assert_eq!(decls[0].parent.as_ref().unwrap().1, 11..22);
+    }
+
+    #[test]
+    fn test_a_superclass_that_is_not_a_path_is_reported() {
+        for source in [
+            "class A is ?B {}",
+            "class A is &B {}",
+            "class A is Func(B) {}",
+        ] {
+            let result = parse(source);
+            assert_eq!(
+                messages(&result),
+                vec!["invalid superclass type"],
+                "{source}"
+            );
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source}");
+            assert!(decls[0].parent.is_none(), "{source}");
+        }
+    }
+
+    #[test]
+    fn test_a_superclass_can_be_followed_by_with_types() {
+        for (source, texts) in [
+            ("class A is B with C {}", vec!["B", "C"]),
+            ("class A is B with C with D {}", vec!["B", "C", "D"]),
+            ("class A is B<T> with C<U> {}", vec!["B<T>", "C<U>"]),
+            ("class A is B\nwith C {}", vec!["B", "C"]),
+            ("class A is geo.B with geo.C {}", vec!["geo.B", "geo.C"]),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            let parent = decls[0].parent.as_ref().expect(source);
+            assert!(matches!(parent.0, Type::With { .. }), "{source:?}");
+            assert_eq!(with_texts(source, parent), texts, "{source:?}");
+            assert_eq!(parent.1, 11..source.find(" {").unwrap(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_with_after_a_superclass_needs_a_type() {
+        let result = parse("class A is B with {}");
+        assert_eq!(messages(&result), vec!["expected type after 'with'"]);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 1);
+        assert_eq!(parent_of(decls[0]).path[0].1, 11..12);
+    }
+    // ---- A missing superclass ----
+
+    #[test]
+    fn test_a_missing_superclass_is_one_error_at_the_brace() {
+        for (source, label) in [
+            ("class Dog is {}", 13..14),
+            ("class Dog is  {}", 14..15),
+            ("class Dog is\n{}", 13..14),
+            ("class Dog is\n\n{}", 14..15),
+            ("class Dog is // c\n{}", 18..19),
+            ("class Dog<T> is {}", 16..17),
+            ("class Dog<T: Comparable> is {}", 28..29),
+            ("view class Dog is {}", 18..19),
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result), vec!["expected superclass"], "{source:?}");
+            assert_eq!(result.diagnostics[0].labels[0].span, label, "{source:?}");
+            assert_eq!(result.module[0].1, 0..source.len(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_class_with_a_missing_superclass_keeps_its_header() {
+        for (source, is_view, type_args) in [
+            ("class Dog is {}", false, 0),
+            ("class Dog<T> is {}", false, 1),
+            ("class Dog<K, V> is {}", false, 2),
+            ("view class Dog is {}", true, 0),
+            ("view class Dog<T> is {}", true, 1),
+        ] {
+            let result = parse(source);
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert_eq!(&source[decls[0].name.1.clone()], "Dog", "{source:?}");
+            assert_eq!(decls[0].is_view, is_view, "{source:?}");
+            assert!(!decls[0].is_foreign, "{source:?}");
+            assert_eq!(decls[0].type_args.len(), type_args, "{source:?}");
+            assert!(decls[0].parent.is_none(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_every_class_with_a_missing_superclass_is_reported() {
+        let result = parse("class Dog is {}\nclass B is {}");
+        assert_eq!(
+            messages(&result),
+            vec!["expected superclass", "expected superclass"]
+        );
+        let labels: Vec<_> = result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.labels[0].span.clone())
+            .collect();
+        assert_eq!(labels, vec![13..14, 27..28]);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 2);
+        assert!(decls.iter().all(|class| class.parent.is_none()));
+    }
+
+    #[test]
+    fn test_a_missing_superclass_does_not_affect_the_next_class() {
+        let result = parse("class A is {}\nclass B is C {}");
+        assert_eq!(messages(&result), vec!["expected superclass"]);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 2);
+        assert!(decls[0].parent.is_none());
+        assert_eq!(parent_of(decls[1]).path[0].1, 25..26);
+    }
+
+    #[test]
+    fn test_a_token_that_can_not_start_a_type_after_is_is_reported() {
+        for (source, label) in [
+            ("class Dog is }", 13..14),
+            ("class Dog is )", 13..14),
+            ("class Dog is ,", 13..14),
+            ("class Dog is <", 13..14),
+            ("class Dog is >", 13..14),
+            ("class Dog is :", 13..14),
+            ("class Dog is .", 13..14),
+            ("class Dog is =", 13..14),
+            ("class Dog is ;", 13..14),
+            ("class Dog is is B {}", 13..15),
+            ("class Dog is with B {}", 13..17),
+        ] {
+            let result = parse(source);
+            assert_eq!(messages(&result)[0], "expected superclass", "{source:?}");
+            assert_eq!(result.diagnostics[0].labels[0].span, label, "{source:?}");
+            let decls = class_decls(&result);
+            assert_eq!(decls[0].name.1, 6..9, "{source:?}");
+            assert!(decls[0].parent.is_none(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_missing_superclass_before_another_class_keeps_both_classes() {
+        let result = parse("class Dog is\nclass B {}");
+        assert_eq!(messages(&result)[0], "expected superclass");
+        assert_eq!(result.diagnostics[0].labels[0].span, 13..18);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 2);
+        assert_eq!(decls[0].name.1, 6..9);
+        assert_eq!(decls[1].name.1, 19..20);
+        assert!(decls.iter().all(|class| class.parent.is_none()));
+    }
+
+    #[test]
+    fn test_every_cut_of_a_class_with_a_missing_superclass_is_read_without_a_panic() {
+        let source = "#a\nview class A<T> is {}\nclass B is\nclass C is D {}\nclass E is\n";
+        for at in 0..=source.len() {
+            if !source.is_char_boundary(at) {
+                continue;
+            }
+            for cut in [&source[..at], &source[at..]] {
+                let result = parse(cut);
+                module_texts(cut, &result);
+            }
+        }
+    }
+    // ---- A parenthesized superclass ----
+
+    #[test]
+    fn test_a_parenthesized_superclass_spans_only_the_path() {
+        for (source, span) in [
+            ("class A is B {}", 11..12),
+            ("class A is (B) {}", 12..13),
+            ("class A is (B<T>) {}", 12..16),
+            ("class A is (geo.B) {}", 12..17),
+            ("class A is (\nB) {}", 13..14),
+            ("class A is (B)\n{}", 12..13),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            let parent = decls[0].parent.as_ref().expect(source);
+            assert!(matches!(parent.0, Type::Path { .. }), "{source:?}");
+            assert_eq!(parent.1, span, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_the_span_of_a_parenthesized_superclass_ignores_spaces_and_nested_parentheses() {
+        for (source, span) in [
+            ("class A is ( B ) {}", 13..14),
+            ("class A is (B\n) {}", 12..13),
+            ("class A is ((B)) {}", 13..14),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            let parent = decls[0].parent.as_ref().expect(source);
+            assert_eq!(parent.1, span, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_parenthesized_superclass_before_with_keeps_only_the_path_on_its_left() {
+        for (source, texts) in [
+            ("class A is (B) with C {}", vec!["B", "C"]),
+            ("class A is (B<T>) with C {}", vec!["B<T>", "C"]),
+        ] {
+            let result = parse(source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            let parent = decls[0].parent.as_ref().expect(source);
+            assert_eq!(with_texts(source, parent), texts, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_an_unclosed_parenthesis_around_a_superclass_is_reported() {
+        let source = "class A is (B {}";
+        let result = parse(source);
+        assert_eq!(messages(&result), vec!["expected ')'"]);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 1);
+        let parent = decls[0].parent.as_ref().expect("the path is kept");
+        assert_eq!(&source[parent.1.clone()], "B");
+    }
+
+    #[test]
+    fn test_a_parenthesized_superclass_that_is_not_a_path_is_reported() {
+        for source in [
+            "class A is () {}",
+            "class A is (?B) {}",
+            "class A is (&B) {}",
+        ] {
+            let result = parse(source);
+            assert_eq!(
+                messages(&result),
+                vec!["invalid superclass type"],
+                "{source}"
+            );
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source}");
+            assert!(decls[0].parent.is_none(), "{source}");
         }
     }
 }

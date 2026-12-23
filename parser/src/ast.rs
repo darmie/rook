@@ -216,18 +216,12 @@ pub enum Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassDecl {
     pub name: Spanned<SymbolId>,                 // type names are interned
-    pub parent: Option<Spanned<SuperClassDecl>>, // super class
+    pub parent: Option<Spanned<Type>>, // super class
     pub is_foreign: bool,
     pub is_view: bool,
     pub methods: Vec<Spanned<Method>>,
     pub type_args: Vec<Spanned<Type>>,       // List<T>
     pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct SuperClassDecl {
-    pub name: Spanned<SymbolId>,
-    pub type_args: Vec<Spanned<Type>>, // List<T>
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -402,9 +396,14 @@ pub enum Type {
 
     /// A constant standing in a type position: the `12` of `X<"foo", 12>`,
     Const(Box<Spanned<Expr>>),
-
+    /// `T:Comparable`
     Bound{
         name: Spanned<SymbolId>,
+        binding: Box<Spanned<Type>>,
+    },
+    /// `Comparable with Hashable`
+    With{
+        left:Box<Spanned<Type>>,
         binding: Box<Spanned<Type>>,
     }
 }
@@ -1463,9 +1462,9 @@ use super::*;
         let base = class(1);
         let variants = vec![
             ClassDecl {
-                parent: Some(sp(SuperClassDecl {
-                    name: sp(sym(2)),
-                    type_args: vec![],
+                parent: Some(sp(Type::Path {
+                    path: vec![sp(sym(2))],
+                    params: vec![],
                 })),
                 ..class(1)
             },

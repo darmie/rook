@@ -107,17 +107,35 @@ impl Parser {
                     } else if matches!(binding, Some((Type::Bound { .. }, _))) {
                         self.diagnostics.push(
                             Diagnostic::error("invalid type expression")
-                                .with_label(start..self.cur_span().end, "here"),
+                                .with_label(start..self.cur_span().end, "here")
+                                .with_note("Use 'with' for chained bindings"),
                         );
                     }
                     let end = self.prev_span().end;
-                    Some((
-                        Type::Bound {
-                            name: first.unwrap(),
-                            binding: binding.map(|b| Box::new(b)).unwrap(),
-                        },
-                        start..end,
-                    ))
+                    if let Some(binding) = binding {
+                        if let Some(with_binding) = self.with_binding_expression(
+                            (
+                                Type::Bound {
+                                    name: first.clone().unwrap(),
+                                    binding: Box::new(binding.clone()),
+                                },
+                                start..end,
+                            ),
+                            start,
+                        ) {
+                            Some(with_binding)
+                        } else {
+                            Some((
+                                Type::Bound {
+                                    name: first.unwrap(),
+                                    binding: Box::new(binding),
+                                },
+                                start..end,
+                            ))
+                        }
+                    } else {
+                        None
+                    }
                 } else {
                     let params = self.parse_type_args();
                     let end = self.prev_span().end;
@@ -189,15 +207,13 @@ impl Parser {
                 self.match_token(&Token::LeftParen);
                 let start = self.prev_span().start;
                 let type_exp = self.type_expression(is_type_arg);
-                let mut type_exp = if type_exp.is_some() {
-                    type_exp.unwrap()
-                } else {
-                    (Type::Never, start..self.prev_span().end)
-                };
                 self.skip_new_lines();
                 self.expect(&Token::RightParen, "expected ')'");
-                type_exp.1.end = self.prev_span().end;
-                Some(type_exp)
+                if let Some(type_exp) = type_exp {
+                    Some(type_exp)
+                } else {
+                    Some((Type::Never, start..self.prev_span().end))
+                }
             }
             Token::StringLit => {
                 if !is_type_arg {
@@ -288,6 +304,46 @@ impl Parser {
             }
         } else {
             type_
+        }
+    }
+
+    pub(crate) fn with_binding_expression(
+        &mut self,
+        left: Spanned<Type>,
+        start: usize,
+    ) -> Option<Spanned<Type>> {
+        self.skip_new_lines();
+        if self.match_token(&Token::With) {
+            if let Some(type_exp) = self.type_expression(false) {
+                if let Some(with_binding) = self.with_binding_expression(
+                    (
+                        Type::With {
+                            left: Box::new(left.clone()),
+                            binding: Box::new(type_exp.clone()),
+                        },
+                        start..type_exp.1.end,
+                    ),
+                    start,
+                ) {
+                    Some(with_binding)
+                } else {
+                    Some((
+                        Type::With {
+                            left: Box::new(left),
+                            binding: Box::new(type_exp.clone()),
+                        },
+                        start..type_exp.1.end,
+                    ))
+                }
+            } else {
+                self.diagnostics.push(
+                    Diagnostic::error("expected type after 'with'")
+                        .with_label(start..self.cur_span().end, "here"),
+                );
+                None
+            }
+        } else {
+            None
         }
     }
 }
@@ -508,6 +564,20 @@ mod type_expression_test {
                 }
             }
             Type::Anonymous(_) | Type::Never | Type::Const(_) => {}
+            Type::With { left, binding } => {
+                check_type(source, left);
+                check_type(source, binding);
+                assert!(
+                    inside(&left.1),
+                    "{source:?}: bad left side {:?} in {span:?}",
+                    left.1
+                );
+                assert!(
+                    binding.1.start >= left.1.end && inside(&binding.1),
+                    "{source:?}: bad binding {:?} in {span:?}",
+                    binding.1
+                );
+            }
             Type::Bound { name, binding } => {
                 assert!(
                     name.1.start >= span.start && name.1.start < name.1.end && inside(&name.1),
@@ -792,6 +862,14 @@ mod type_expression_test {
             "List<Num Str>",
             "List<,Num>",
             "\n\nList<Num>\n",
+            "List<T: A with B>",
+            "List<T: A with B with C>",
+            "List<T: A\nwith B\n>",
+            "List<T: A<X> with B<Y>>",
+            "List<T: A with>",
+            "List<T: A with, U>",
+            "List<T: with B>",
+            "List<T: A with U: B>",
         ] {
             check_source(source);
         }
@@ -804,6 +882,8 @@ mod type_expression_test {
             "A<B<C<D> > >",
             "Map<\nK,\n V,\n>",
             "List<Num>>",
+            "Map<K: A with B, V: C with D>",
+            "List<T: A with B with C>",
         ] {
             for end in 0..=source.len() {
                 check_source(&source[..end]);
@@ -823,6 +903,29 @@ mod type_expression_test {
         let mut sources = vec![String::new()];
         let mut layer = vec![String::new()];
         for _ in 0..4 {
+            let mut next = Vec::new();
+            for prefix in &layer {
+                for token in TOKENS {
+                    next.push(format!("{prefix} {token}"));
+                }
+            }
+            sources.extend(next.iter().cloned());
+            layer = next;
+        }
+        let mut interner = Interner::new();
+        for source in &sources {
+            interner = check_source_with(interner, source);
+        }
+    }
+
+    /// The main soup is too shallow to reach a bound, so this one starts inside
+    /// a type argument list that already holds a bound.
+    #[test]
+    fn test_parse_never_panics_on_with_binding_soup() {
+        const TOKENS: [&str; 8] = ["with", "A", "B", ",", ">", "<", ":", "\n"];
+        let mut sources = vec![String::from("List<T: A")];
+        let mut layer = sources.clone();
+        for _ in 0..5 {
             let mut next = Vec::new();
             for prefix in &layer {
                 for token in TOKENS {
@@ -1476,6 +1579,455 @@ mod type_expression_test {
                 .collect();
             assert_eq!(found, bounds, "{source:?}");
             check_type(source, &result);
+        }
+    }
+    // ---- With bindings ----
+
+    /// The source text of each bound that `with` joins, left to right, however
+    /// the `with` nodes nest. A bound without `with` is one bound.
+    fn with_leaves<'a>(source: &'a str, ty: &Spanned<Type>) -> Vec<&'a str> {
+        match &ty.0 {
+            Type::Bound { binding, .. } => with_leaves(source, binding),
+            Type::With { left, binding } => {
+                let mut leaves = with_leaves(source, left);
+                leaves.extend(with_leaves(source, binding));
+                leaves
+            }
+            _ => vec![&source[ty.1.clone()]],
+        }
+    }
+
+    /// The name a bound introduces, whether the bound holds the `with` or sits
+    /// on its left.
+    fn bound_name<'a>(source: &'a str, ty: &Type) -> &'a str {
+        match ty {
+            Type::Bound { name, .. } => &source[name.1.clone()],
+            Type::With { left, .. } => bound_name(source, &left.0),
+            other => panic!("{source:?}: expected a bound, found {other:?}"),
+        }
+    }
+
+    /// The span and the two sides of the outermost `with` of a type, looking
+    /// through a bound.
+    fn with_parts(ty: &Spanned<Type>) -> (&Span, &Spanned<Type>, &Spanned<Type>) {
+        match &ty.0 {
+            Type::Bound { binding, .. } => with_parts(binding),
+            Type::With { left, binding } => (&ty.1, &**left, &**binding),
+            other => panic!("expected a with binding, found {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_a_with_binding_keeps_the_name_and_every_bound() {
+        for (source, name, bounds) in [
+            ("T: A with B", "T", vec!["A", "B"]),
+            ("T:A with B", "T", vec!["A", "B"]),
+            (
+                "K: Hashable<Num> with Copy",
+                "K",
+                vec!["Hashable<Num>", "Copy"],
+            ),
+            (
+                "T: geo.Shape with geo.Hashable",
+                "T",
+                vec!["geo.Shape", "geo.Hashable"],
+            ),
+            (
+                "T: List<U> with Map<K, V>",
+                "T",
+                vec!["List<U>", "Map<K, V>"],
+            ),
+        ] {
+            let outcome = run_argument(source);
+            assert_eq!(outcome.rest, "", "{source:?}");
+            let result = expect_clean(source, outcome);
+            assert_eq!(result.1, 0..source.len(), "{source:?}");
+            assert_eq!(bound_name(source, &result.0), name, "{source:?}");
+            assert_eq!(with_leaves(source, &result), bounds, "{source:?}");
+            check_type(source, &result);
+        }
+    }
+
+    #[test]
+    fn test_a_with_binding_spans_from_its_left_side_to_its_right_side() {
+        for (source, left, right) in [
+            ("T: A with B", "A", "B"),
+            ("T: A<X> with B<Y>", "A<X>", "B<Y>"),
+            ("T: a.A with b.B", "a.A", "b.B"),
+            ("T: A\nwith B", "A", "B"),
+            ("T: A with\nB", "A", "B"),
+            ("T: A\n\nwith\n\nB", "A", "B"),
+        ] {
+            let result = clean_argument(source);
+            let (span, found_left, found_right) = with_parts(&result);
+            let found = &source[found_left.1.clone()];
+            assert!(found.ends_with(left), "{source:?}: left side {found:?}");
+            assert_eq!(&source[found_right.1.clone()], right, "{source:?}");
+            assert_eq!(*span, found_left.1.start..found_right.1.end, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_with_binding_may_wrap_around_with() {
+        for source in [
+            "T: A\nwith B",
+            "T: A with\nB",
+            "T: A\nwith\nB",
+            "T: A\n\nwith\n\nB",
+            "T:\nA\nwith\nB",
+        ] {
+            let outcome = run_argument(source);
+            assert_eq!(outcome.rest, "", "{source:?}");
+            let result = expect_clean(source, outcome);
+            assert_eq!(with_leaves(source, &result), ["A", "B"], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_with_binding_ends_before_the_next_token() {
+        for (source, rest) in [
+            ("T: A with B, U", ", U"),
+            ("T: A with B) x", ") x"),
+            ("T: A with B> y", "> y"),
+        ] {
+            let outcome = run_argument(source);
+            assert_eq!(outcome.rest, rest, "{source:?}");
+            let (_, span) = expect_clean(source, outcome);
+            assert_eq!(span.end, 11, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_bound_ends_at_its_last_token_not_at_a_newline_after_it() {
+        for (source, end) in [
+            ("T: A\n, U", 4),
+            ("T: A\nfoo", 4),
+            ("T: A\n\n, U", 4),
+            ("T: A<X>\n, U", 7),
+            ("T: A with B\n, U", 11),
+        ] {
+            let (_, span) = clean_argument(source);
+            assert_eq!(span.end, end, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_with_bindings_chain() {
+        for (source, bounds) in [
+            ("T: A with B with C", vec!["A", "B", "C"]),
+            ("T: A with B with C with D", vec!["A", "B", "C", "D"]),
+            ("T: A<X> with b.B with C<Y>", vec!["A<X>", "b.B", "C<Y>"]),
+            ("T: A\nwith B\nwith C", vec!["A", "B", "C"]),
+            ("T: A with B\nwith\nC", vec!["A", "B", "C"]),
+        ] {
+            let outcome = run_argument(source);
+            assert_eq!(outcome.rest, "", "{source:?}");
+            let result = expect_clean(source, outcome);
+            assert_eq!(result.1, 0..source.len(), "{source:?}");
+            assert_eq!(with_leaves(source, &result), bounds, "{source:?}");
+            check_type(source, &result);
+        }
+    }
+
+    #[test]
+    fn test_with_bindings_inside_type_arguments() {
+        for (source, arguments) in [
+            ("List<T: A with B>", vec![vec!["A", "B"]]),
+            (
+                "Map<K: A with B, V: C with D>",
+                vec![vec!["A", "B"], vec!["C", "D"]],
+            ),
+            ("Map<K: A with B, V>", vec![vec!["A", "B"], vec!["V"]]),
+            ("Map<K, V: C with D>", vec![vec!["K"], vec!["C", "D"]]),
+            ("List<T: A\nwith B\n>", vec![vec!["A", "B"]]),
+            ("List<T: A with B,>", vec![vec!["A", "B"]]),
+        ] {
+            let result = clean(source);
+            let found: Vec<_> = params(&result.0)
+                .iter()
+                .map(|argument| with_leaves(source, argument))
+                .collect();
+            assert_eq!(found, arguments, "{source:?}");
+            check_type(source, &result);
+        }
+    }
+
+    #[test]
+    fn test_chained_with_bindings_inside_type_arguments() {
+        for (source, arguments) in [
+            ("List<T: A with B with C>", vec![vec!["A", "B", "C"]]),
+            (
+                "Map<K: A with B with C, V: D>",
+                vec![vec!["A", "B", "C"], vec!["D"]],
+            ),
+            (
+                "Map<K: A with B, V: C with D with E>",
+                vec![vec!["A", "B"], vec!["C", "D", "E"]],
+            ),
+        ] {
+            let result = clean(source);
+            let found: Vec<_> = params(&result.0)
+                .iter()
+                .map(|argument| with_leaves(source, argument))
+                .collect();
+            assert_eq!(found, arguments, "{source:?}");
+            check_type(source, &result);
+        }
+    }
+
+    #[test]
+    fn test_with_is_not_read_after_a_name_that_is_not_bound() {
+        for source in ["A with B", "T with B"] {
+            for outcome in [run(source), run_argument(source)] {
+                assert!(outcome.diagnostics.is_empty(), "{source:?}");
+                let rest = outcome.rest.clone();
+                let (ty, span) = outcome.ty.expect(source);
+                assert_eq!(segments(source, &ty), [&source[..1]], "{source:?}");
+                assert_eq!(span, 0..1, "{source:?}");
+                assert_eq!(rest, &source[2..], "{source:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_a_bound_is_not_read_outside_type_arguments_with_a_with() {
+        let source = "T: A with B";
+        let outcome = run(source);
+        assert!(outcome.diagnostics.is_empty());
+        assert_eq!(outcome.rest, ": A with B");
+        let (ty, span) = outcome.ty.expect(source);
+        assert_eq!(segments(source, &ty), ["T"]);
+        assert_eq!(span, 0..1);
+    }
+
+    #[test]
+    fn test_a_plain_type_argument_can_not_take_a_with() {
+        for source in ["List<A with B>", "List<T with B>"] {
+            let outcome = run(source);
+            assert_eq!(messages(&outcome), ["expected '>'"], "{source:?}");
+            assert_eq!(outcome.rest, "with B>", "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_a_colon_after_a_with_binding_is_reported() {
+        let source = "List<T: A with U: B>";
+        let outcome = run(source);
+        assert_eq!(messages(&outcome), ["expected '>'"]);
+        assert!(outcome.rest.starts_with(':'), "{:?}", outcome.rest);
+    }
+
+    #[test]
+    fn test_a_with_without_a_type_is_reported() {
+        for (source, rest) in [
+            ("T: A with", ""),
+            ("T: A with ", ""),
+            ("T: A with\n", ""),
+            ("T: A with ,", ","),
+            ("T: A with\n,", ","),
+            ("T: A with )", ")"),
+            ("T: A with >", ">"),
+            ("T: A with }", "}"),
+        ] {
+            let outcome = run_argument(source);
+            assert_eq!(
+                messages(&outcome),
+                ["expected type after 'with'"],
+                "{source:?}"
+            );
+            assert_eq!(outcome.rest, rest, "{source:?}");
+            check_outcome(source, &outcome);
+        }
+        let outcome = run("List<T: A with>");
+        assert_eq!(messages(&outcome), ["expected type after 'with'"]);
+        check_outcome("List<T: A with>", &outcome);
+    }
+
+    #[test]
+    fn test_a_chained_with_without_a_type_is_reported() {
+        for (source, rest) in [
+            ("T: A with B with", ""),
+            ("T: A with B with\n", ""),
+            ("T: A with B with ,", ","),
+            ("T: A with B with C with", ""),
+        ] {
+            let outcome = run_argument(source);
+            assert_eq!(
+                messages(&outcome),
+                ["expected type after 'with'"],
+                "{source:?}"
+            );
+            assert_eq!(outcome.rest, rest, "{source:?}");
+            check_outcome(source, &outcome);
+        }
+    }
+
+    #[test]
+    fn test_with_can_not_stand_for_the_first_bound() {
+        for (source, rest) in [
+            ("T: with B", "with B"),
+            ("T: with", "with"),
+            ("T: with with", "with with"),
+        ] {
+            let outcome = run_argument(source);
+            assert!(outcome.ty.is_none(), "{source:?}");
+            assert_eq!(
+                messages(&outcome),
+                ["expected type expression"],
+                "{source:?}"
+            );
+            assert_eq!(outcome.rest, rest, "{source:?}");
+        }
+    }
+    // ---- Parenthesized types ----
+
+    /// The type that `?`, `&` or `&mut` wraps.
+    fn wrapped_inner(ty: &Type) -> &Spanned<Type> {
+        match ty {
+            Type::Optional(inner) | Type::Ref(inner) | Type::RefMut(inner) => inner,
+            other => panic!("expected a wrapped type, found {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_a_parenthesized_type_has_the_span_of_the_type_inside() {
+        for (source, span) in [
+            ("(Num)", 1..4),
+            ("( Num )", 2..5),
+            ("((Num))", 2..5),
+            ("(\nNum\n)", 2..5),
+            ("(Num<T>)", 1..7),
+            ("(geo.Num)", 1..8),
+            ("(Func(A): B)", 1..11),
+        ] {
+            let outcome = run_bounded(source);
+            assert_eq!(outcome.rest, "", "{source:?}");
+            let result = expect_clean(source, outcome);
+            assert_eq!(result.1, span, "{source:?}");
+            check_type(source, &result);
+        }
+    }
+
+    #[test]
+    fn test_a_parenthesized_type_leaves_the_next_token_unread() {
+        for (source, rest) in [
+            ("(Num) x", "x"),
+            ("(Num), x", ", x"),
+            ("(Num)> y", "> y"),
+            ("(Num))", ")"),
+        ] {
+            let outcome = run(source);
+            assert_eq!(outcome.rest, rest, "{source:?}");
+            let (_, span) = expect_clean(source, outcome);
+            assert_eq!(span, 1..4, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_parentheses_inside_a_wrapper_keep_the_span_of_the_inner_type() {
+        for (source, outer, inner) in [
+            ("?(Num)", 0..6, 2..5),
+            ("(?Num)", 1..5, 2..5),
+            ("&(Num)", 0..6, 2..5),
+            ("&mut (Num)", 0..10, 6..9),
+            ("(&Num)", 1..5, 2..5),
+            ("(&mut Num)", 1..9, 6..9),
+        ] {
+            let result = clean(source);
+            assert_eq!(result.1, outer, "{source:?}");
+            assert_eq!(wrapped_inner(&result.0).1, inner, "{source:?}");
+            check_type(source, &result);
+        }
+    }
+
+    #[test]
+    fn test_a_parenthesized_type_argument_has_the_span_of_the_type_inside() {
+        for (source, spans) in [
+            ("List<(Num)>", vec![6..9]),
+            ("List<(A), (B)>", vec![6..7, 11..12]),
+            ("List<(A<B>)>", vec![6..10]),
+        ] {
+            let result = clean(source);
+            assert_eq!(param_spans(&result.0), spans, "{source:?}");
+            check_type(source, &result);
+        }
+    }
+
+    #[test]
+    fn test_a_parenthesized_function_part_has_the_span_of_the_type_inside() {
+        let source = "Func((A), (B)): (C)";
+        let result = clean(source);
+        assert_eq!(result.1, 0..19);
+        let (params, ret, _) = function(&result.0);
+        let spans: Vec<_> = params.iter().map(|(_, span)| span.clone()).collect();
+        assert_eq!(spans, vec![6..7, 11..12]);
+        assert_eq!(ret.expect("a result type").1, 17..18);
+        check_type(source, &result);
+    }
+
+    #[test]
+    fn test_empty_parentheses_span_both_parentheses() {
+        for (source, span) in [("()", 0..2), ("( )", 0..3), ("(\n)", 0..3)] {
+            let result = clean(source);
+            assert_eq!(result.0, Type::Never, "{source:?}");
+            assert_eq!(result.1, span, "{source:?}");
+        }
+        let result = clean("?()");
+        assert_eq!(result.1, 0..3);
+        assert_eq!(wrapped_inner(&result.0).1, 1..3);
+        let result = clean("List<()>");
+        assert_eq!(param_spans(&result.0), vec![5..7]);
+    }
+
+    #[test]
+    fn test_an_unclosed_parenthesis_keeps_the_span_of_the_type_inside() {
+        for (source, span) in [
+            ("(Num", 1..4),
+            ("(Num ", 1..4),
+            ("((Num)", 2..5),
+            ("(Num Str)", 1..4),
+        ] {
+            let outcome = run(source);
+            assert_eq!(messages(&outcome), ["expected ')'"], "{source:?}");
+            assert_eq!(outcome.ty.expect(source).1, span, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_spans_of_parenthesized_types_stay_inside_the_source() {
+        for source in [
+            "(Num)",
+            "( Num )",
+            "((Num))",
+            "?(Num)",
+            "&mut (Num)",
+            "List<(Num)>",
+            "Func((A)): (B)",
+            "()",
+            "( )",
+            "(",
+            "(\n",
+            "(Num",
+            "(,)",
+            "((Num)",
+            "(Num Str)",
+            "List<(>",
+            "List<()",
+            "?(",
+        ] {
+            check_source(source);
+        }
+    }
+
+    #[test]
+    fn test_parse_never_panics_on_cut_parenthesized_types() {
+        for source in ["Func((A), (B)): (C)", "List<(A), (B)>", "?(&mut (Num))"] {
+            for end in 0..=source.len() {
+                check_source(&source[..end]);
+            }
+            for start in 0..=source.len() {
+                check_source(&source[start..]);
+            }
         }
     }
 }

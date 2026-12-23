@@ -177,6 +177,8 @@ pub enum Token {
     Deinit,
     #[token("from")]
     From,
+    #[token("with")]
+    With,
     // -- Literals
     /// Number: integer, float, hex, scientific notation.
     #[allow(clippy::duplicated_attributes)]

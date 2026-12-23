@@ -1072,11 +1072,11 @@ mod attributes_test {
 
     #[test]
     fn test_group_bare_keys_have_a_null_value() {
-        let source = "#group(with, multiple = true, keys = \"value\")";
+        let source = "#group(flag, multiple = true, keys = \"value\")";
         let attribute = single(source);
         let entries = group_of(&attribute);
         assert_eq!(entries.len(), 3);
-        assert_eq!(text(source, &entries[0].0.1), "with");
+        assert_eq!(text(source, &entries[0].0.1), "flag");
         assert_eq!(entries[0].1.0, AttributeLiteral::Null);
         assert_eq!(entries[1].1.0, AttributeLiteral::Bool(true));
         assert_eq!(entries[2].1.0, AttributeLiteral::Str("value".to_string()));

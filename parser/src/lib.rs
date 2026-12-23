@@ -430,8 +430,20 @@ mod parser_tests {
         );
     }
 
-    pub(crate) fn parent_of(decl: &crate::ast::ClassDecl) -> &crate::ast::SuperClassDecl {
-        &decl.parent.as_ref().expect("class has a superclass").0
+    /// A superclass as the tests read it: a path with type arguments.
+    pub(crate) struct Parent<'a> {
+        pub(crate) path: &'a [Spanned<rook_common::SymbolId>],
+        pub(crate) type_args: &'a [Spanned<Type>],
+    }
+
+    pub(crate) fn parent_of(decl: &crate::ast::ClassDecl) -> Parent<'_> {
+        match &decl.parent.as_ref().expect("class has a superclass").0 {
+            Type::Path { path, params } => Parent {
+                path,
+                type_args: params,
+            },
+            other => panic!("expected a path superclass, found {other:?}"),
+        }
     }
 
     pub(crate) fn arg_spans(args: &[Spanned<Type>]) -> Vec<Span> {
@@ -677,7 +689,7 @@ mod parser_tests {
         assert_eq!(attribute_names(source, decls[0]), ["a", "b"]);
         assert_eq!(name_text(source, decls[0]), "Dog");
         let parent = parent_of(decls[0]);
-        assert_eq!(&source[parent.name.1.clone()], "Animal");
+        assert_eq!(&source[parent.path[0].1.clone()], "Animal");
         assert!(parent.type_args.is_empty());
         assert_eq!(module_texts(source, &result), [source]);
     }
@@ -691,7 +703,7 @@ mod parser_tests {
         assert_eq!(attribute_names(source, decls[0]), ["a"]);
         assert_eq!(type_arg_texts(source, &decls[0].type_args), ["K", "V"]);
         let parent = parent_of(decls[0]);
-        assert_eq!(&source[parent.name.1.clone()], "Container");
+        assert_eq!(&source[parent.path[0].1.clone()], "Container");
         assert_eq!(type_arg_texts(source, &parent.type_args), ["V"]);
         assert_eq!(module_texts(source, &result), [source]);
     }
@@ -1031,6 +1043,7 @@ mod parser_tests {
             ("#a\nclass A<K V> {}", "expected '>'", "V"),
             ("#a\nclass A<> {}", "expected type argument", ">"),
             ("#a\nclass A is B<T {}", "expected '>'", "{"),
+            ("#a\nclass A is {}", "expected superclass", "{"),
         ] {
             let result = parse(source);
             assert_eq!(messages(&result)[0], message, "{source:?}");
@@ -1053,14 +1066,7 @@ mod parser_tests {
 
     #[test]
     fn test_class_header_errors_that_drop_the_class_do_not_leak_attributes() {
-        for (source, message, label) in [
-            ("#a\nclass {}\nclass B {}", "expected class name", "{"),
-            (
-                "#a\nclass A is {}\nclass B {}",
-                "expected superclass name",
-                "{",
-            ),
-        ] {
+        for (source, message, label) in [("#a\nclass {}\nclass B {}", "expected class name", "{")] {
             let result = parse(source);
             assert_eq!(messages(&result)[0], message, "{source:?}");
             assert_eq!(label_text(source, &result, 0), label, "{source:?}");
@@ -1069,6 +1075,17 @@ mod parser_tests {
             assert_eq!(name_text(source, decls[0]), "B", "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
         }
+    }
+
+    #[test]
+    fn test_a_missing_superclass_keeps_the_attributes_of_its_class_only() {
+        let source = "#a\nclass A is {}\nclass B {}";
+        let result = parse(source);
+        assert_eq!(messages(&result), vec!["expected superclass"]);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 2);
+        assert_eq!(attribute_names(source, decls[0]), ["a"]);
+        assert!(decls[1].attributes.is_empty());
     }
 
     #[test]
