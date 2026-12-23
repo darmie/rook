@@ -86,7 +86,7 @@ impl Parser {
         };
 
         self.skip_new_lines();
-        self.expect(&Token::LeftBrace, "expected '{' after class name");
+        self.expect(&Token::LeftBrace, "expected '{'");
         self.skip_new_lines();
 
         let methods = Vec::new();
@@ -338,7 +338,7 @@ mod class_decl_test {
     #[test]
     fn test_missing_open_brace() {
         let result = parse("class A");
-        assert_eq!(messages(&result)[0], "expected '{' after class name");
+        assert_eq!(messages(&result)[0], "expected '{'");
         assert_eq!(result.module.len(), 1);
     }
 
@@ -456,7 +456,7 @@ mod class_decl_test {
             messages(&result),
             vec![
                 "expected superclass",
-                "expected '{' after class name",
+                "expected '{'",
                 "expected '}' after class body",
             ]
         );
@@ -474,7 +474,7 @@ mod class_decl_test {
     #[test]
     fn test_only_one_superclass() {
         let result = parse("class Dog is Animal is Pet {}");
-        assert_eq!(messages(&result)[0], "expected '{' after class name");
+        assert_eq!(messages(&result)[0], "expected '{'");
     }
 
     #[test]
@@ -488,7 +488,7 @@ mod class_decl_test {
     #[test]
     fn test_missing_brace_after_superclass() {
         let result = parse("class Dog is Animal");
-        assert_eq!(messages(&result)[0], "expected '{' after class name");
+        assert_eq!(messages(&result)[0], "expected '{'");
         assert!(class_decls(&result)[0].parent.is_some());
     }
 
@@ -562,13 +562,13 @@ mod class_decl_test {
     #[test]
     fn test_only_one_superclass_after_a_newline() {
         let result = parse("class Dog\nis Animal\nis Pet {}");
-        assert_eq!(messages(&result)[0], "expected '{' after class name");
+        assert_eq!(messages(&result)[0], "expected '{'");
     }
 
     #[test]
     fn test_name_followed_by_a_newline_and_another_class() {
         let result = parse("class A\nclass B {}");
-        assert_eq!(messages(&result)[0], "expected '{' after class name");
+        assert_eq!(messages(&result)[0], "expected '{'");
         assert_eq!(result.diagnostics[0].labels[0].span, 8..13);
         assert_eq!(class_decls(&result).len(), 2);
     }
@@ -840,11 +840,7 @@ mod class_decl_test {
     fn test_a_view_class_without_a_brace_is_still_a_view_class() {
         for source in ["view class A", "view class A is B"] {
             let result = parse(source);
-            assert_eq!(
-                messages(&result)[0],
-                "expected '{' after class name",
-                "{source:?}"
-            );
+            assert_eq!(messages(&result)[0], "expected '{'", "{source:?}");
             assert!(class_decls(&result)[0].is_view, "{source:?}");
         }
     }

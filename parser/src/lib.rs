@@ -308,6 +308,15 @@ impl Parser {
                 }
                 self.class_decl(start, attributes, is_view, is_foreign)
             }
+            Token::Protocol =>{
+                if !modifiers.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(&format!("unexpected '{}'", &modifiers[0]))
+                            .with_label(self.prev_span(), "here"),
+                    );
+                }
+                self.protocol_decl(start, attributes)
+            }
             Token::Var | Token::Let => {
                 if !modifiers.is_empty() {
                     self.diagnostics.push(

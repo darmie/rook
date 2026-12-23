@@ -115,6 +115,8 @@ pub enum Token {
     Break,
     #[token("class")]
     Class,
+    #[token("protocol")]
+    Protocol,
     #[token("construct")]
     Construct,
     #[token("continue")]

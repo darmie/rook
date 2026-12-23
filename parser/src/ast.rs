@@ -214,8 +214,16 @@ pub enum Expr {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ProtocolDecl {
+    pub name: Spanned<SymbolId>,       // type names are interned
+    pub methods: Vec<Spanned<Method>>,
+    pub type_args: Vec<Spanned<Type>>,       // List<T>
+    pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClassDecl {
-    pub name: Spanned<SymbolId>,                 // type names are interned
+    pub name: Spanned<SymbolId>,       // type names are interned
     pub parent: Option<Spanned<Type>>, // super class
     pub is_foreign: bool,
     pub is_view: bool,
@@ -338,10 +346,10 @@ pub struct AnonField {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
     pub name: Spanned<SymbolId>,
-    pub is_public:bool,
-    pub is_unsafe:bool,
-    pub is_volatile:bool,
-    pub is_foreign:bool,
+    pub is_public: bool,
+    pub is_unsafe: bool,
+    pub is_volatile: bool,
+    pub is_foreign: bool,
     pub type_args: Vec<Spanned<Type>>,       // func max<T>()
     pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
     pub params: Vec<Spanned<Parameter>>,
@@ -397,15 +405,15 @@ pub enum Type {
     /// A constant standing in a type position: the `12` of `X<"foo", 12>`,
     Const(Box<Spanned<Expr>>),
     /// `T:Comparable`
-    Bound{
+    Bound {
         name: Spanned<SymbolId>,
         binding: Box<Spanned<Type>>,
     },
     /// `Comparable with Hashable`
-    With{
-        left:Box<Spanned<Type>>,
+    With {
+        left: Box<Spanned<Type>>,
         binding: Box<Spanned<Type>>,
-    }
+    },
 }
 
 /// Statements
@@ -473,17 +481,19 @@ pub enum Stmt {
     Return(Option<Spanned<Expr>>),
     /// Function: `func foo( param:Type ):Never {}`
     Function(Function),
+    /// Protocol declaration: `protocol Ordered {}`
+    Protocol(ProtocolDecl),
 }
 
 #[cfg(test)]
 mod ast_tests {
     use rook_common::symbol_from_usize;
 
-use super::*;
+    use super::*;
     use std::fmt::Debug;
 
     fn sym(n: usize) -> SymbolId {
-      symbol_from_usize(n)
+        symbol_from_usize(n)
     }
 
     fn at<T>(value: T, start: usize, end: usize) -> Spanned<T> {
@@ -780,6 +790,7 @@ use super::*;
             Stmt::Continue => 10,
             Stmt::Return(_) => 11,
             Stmt::Function(_) => 12,
+            Stmt::Protocol(_) => 13,
         }
     }
 
