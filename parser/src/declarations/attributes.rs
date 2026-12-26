@@ -43,12 +43,14 @@ impl Parser {
                     let num = parser.previous().text.clone();
                     let num_value = parser.parse_num(&num);
                     if let Some(val) = num_value {
-                       match val.0 {
-                            Expr::Num(v) => Some((AttributeLiteral::Num(v), parser.previous().span.clone())),
-                            Expr::Integer(v) => Some((AttributeLiteral::Integer(v), parser.previous().span.clone())),
-                            _ => {
-                                None
+                        match val.0 {
+                            Expr::Num(v) => {
+                                Some((AttributeLiteral::Num(v), parser.previous().span.clone()))
                             }
+                            Expr::Integer(v) => {
+                                Some((AttributeLiteral::Integer(v), parser.previous().span.clone()))
+                            }
+                            _ => None,
                         }
                     } else {
                         let span = parser.prev_span();

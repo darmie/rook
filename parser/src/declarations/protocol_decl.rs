@@ -51,11 +51,10 @@ impl Parser {
 
         let mut end = self.prev_span().end;
         if self.expect(&Token::RightBrace, "expected '}'") {
-            
             end = self.prev_span().end;
-        } 
+        }
         // else {
-            
+
         //     if !self.is_at_end() {
         //         end = self.prev_span().end;
         //     } else {

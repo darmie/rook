@@ -282,7 +282,8 @@ impl Parser {
                         self.diagnostics.push(err.clone());
                     }
                     if modifiers.contains(&SpecialModifiers::Foreign)
-                        || modifiers.contains(&SpecialModifiers::Unsafe) || modifiers.contains(&SpecialModifiers::View)
+                        || modifiers.contains(&SpecialModifiers::Unsafe)
+                        || modifiers.contains(&SpecialModifiers::View)
                     {
                         self.diagnostics.push(err);
                     }
@@ -298,8 +299,10 @@ impl Parser {
                 if modifiers.contains(&SpecialModifiers::Unsafe)
                     || modifiers.contains(&SpecialModifiers::Volatile)
                 {
-             
-                    let unwanted:Vec<&SpecialModifiers> = Vec::from_iter(modifiers.iter().filter(|x| matches!(x, SpecialModifiers::Unsafe | SpecialModifiers::Volatile)));
+                    let unwanted: Vec<&SpecialModifiers> =
+                        Vec::from_iter(modifiers.iter().filter(|x| {
+                            matches!(x, SpecialModifiers::Unsafe | SpecialModifiers::Volatile)
+                        }));
                     self.diagnostics.push(
                         Diagnostic::error(&format!("unexpected '{}'", unwanted[0]))
                             .with_label(self.prev_span(), "here"),
@@ -307,7 +310,7 @@ impl Parser {
                 }
                 self.class_decl(start, attributes, is_view, is_foreign)
             }
-            Token::Protocol =>{
+            Token::Protocol => {
                 if !modifiers.is_empty() {
                     self.diagnostics.push(
                         Diagnostic::error(&format!("unexpected '{}'", &modifiers[0]))

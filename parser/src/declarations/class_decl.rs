@@ -105,11 +105,7 @@ impl Parser {
             self.skip_new_lines();
 
             match self.peek() {
-                Some(
-                    | Token::Class
-                    | Token::Function
-                    | Token::Protocol,
-                ) => {
+                Some(Token::Class | Token::Function | Token::Protocol) => {
                     self.skip_new_lines();
                 }
                 _ => {
@@ -501,7 +497,10 @@ mod class_decl_test {
     #[test]
     fn test_superclass_must_come_before_the_brace() {
         let result = parse("class Dog { is Animal }");
-        assert_eq!(messages(&result)[0], "expected member name, operator or subscript");
+        assert_eq!(
+            messages(&result)[0],
+            "expected member name, operator or subscript"
+        );
         assert!(class_decls(&result)[0].parent.is_none());
     }
 

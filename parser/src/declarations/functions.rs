@@ -68,7 +68,7 @@ impl Parser {
         params
     }
 
-    pub (crate) fn parse_return(
+    pub(crate) fn parse_return(
         &mut self,
         start: usize,
         incomplete_from_parse: &mut bool,
