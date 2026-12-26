@@ -1,5 +1,3 @@
-use std::io::SeekFrom;
-
 use enum_display::EnumDisplay;
 use rook_common::{Spanned, SymbolId};
 use rook_diagnostics::Diagnostic;
