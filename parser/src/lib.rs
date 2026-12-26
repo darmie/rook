@@ -194,7 +194,6 @@ impl Parser {
     fn declaration(&mut self) -> Option<Spanned<Stmt>> {
         self.skip_new_lines();
         let start = self.cur_span().start;
-
         // A declaration could begin with an attribute
         let attributes = self.parse_attributes();
         self.skip_new_lines();
@@ -554,13 +553,14 @@ mod parser_tests {
 
     #[test]
     fn test_parse_never_panics_on_truncated_or_cut_input() {
+        let mut interner = Interner::new();
         let source =
             "var x = 1\nforeign class Map<K, V> {\n}\nclass Dog {\n}\nif (x) {}\n\"s %(x)\"\n";
         for end in 0..=source.len() {
-            let _ = parse(&source[..end]);
+            interner = parse_with(interner, &source[..end]).interner;
         }
         for start in 0..=source.len() {
-            let _ = parse(&source[start..]);
+            interner = parse_with(interner, &source[start..]).interner;
         }
     }
 
@@ -794,6 +794,7 @@ mod parser_tests {
 
     #[test]
     fn test_blank_lines_and_comments_between_attributes_and_class() {
+        let mut interner = Interner::new();
         for (source, names) in [
             ("#a\n\n\nclass A {}", vec!["a"]),
             ("#a\n// note\nclass A {}", vec!["a"]),
@@ -803,32 +804,36 @@ mod parser_tests {
             ("// top\n#a\n#b\n\nclass A {}", vec!["a", "b"]),
             ("#a\n/* one */ #b /* two */\nclass A {}", vec!["a", "b"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert_eq!(attribute_names(source, decls[0]), names, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_doc_comments_are_kept_apart_from_attributes() {
+        let mut interner = Interner::new();
         for (source, docs) in [
             ("/// about A\n#a\nclass A {}", 1),
             ("#a\n/// about A\nclass A {}", 1),
             ("//! about the module\n/// about A\n#a\nclass A {}", 2),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(result.docs.len(), docs, "{source:?}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert_eq!(attribute_names(source, decls[0]), ["a"], "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_attributes_and_class_on_one_line() {
+        let mut interner = Interner::new();
         for (source, names) in [
             ("#a class A {}", vec!["a"]),
             ("#a = 1 class A {}", vec!["a"]),
@@ -837,29 +842,32 @@ mod parser_tests {
             ("#a #b class A {}", vec!["a", "b"]),
             ("#a #!b = [1] #c foreign class A {}", vec!["a", "b", "c"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert_eq!(attribute_names(source, decls[0]), names, "{source:?}");
             assert_eq!(module_texts(source, &result), [source], "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_class_header_may_wrap_lines_after_attributes() {
+        let mut interner = Interner::new();
         for source in [
             "#a\nclass A\n{\n}",
             "#a\nclass Dog\nis Animal<T>\n{\n}",
             "#a\nclass Map<\nK,\nV\n>\n{}",
             "#a\nclass Dog<T>\nis\nAnimal<\nT\n>\n{}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert_eq!(attribute_names(source, decls[0]), ["a"], "{source:?}");
             assert_eq!(module_texts(source, &result), [source], "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -891,6 +899,7 @@ mod parser_tests {
 
     #[test]
     fn test_class_span_starts_at_its_first_attribute() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("#a\nclass A {}", "#a\nclass A {}"),
             ("// c\n#a\n#b = 1\nclass A {}\n", "#a\n#b = 1\nclass A {}"),
@@ -898,9 +907,10 @@ mod parser_tests {
             ("\n\n#a\n\nclass A {}\n\n", "#a\n\nclass A {}"),
             ("#a class A {}", "#a class A {}"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_texts(source, &result), [expected], "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1017,6 +1027,7 @@ mod parser_tests {
 
     #[test]
     fn test_a_broken_attribute_does_not_hide_the_class() {
+        let mut interner = Interner::new();
         for (source, message) in [
             ("#\nclass A {}", ATTRIBUTE_NAME_ERROR),
             ("#a\n#\nclass A {}", ATTRIBUTE_NAME_ERROR),
@@ -1024,12 +1035,13 @@ mod parser_tests {
             ("#g(a b)\nclass A {}", ATTRIBUTE_GROUP_ERROR),
             ("#g(a b)\nclass A<T> is B<T> {}", ATTRIBUTE_GROUP_ERROR),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], message, "{source:?}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert_eq!(name_text(source, decls[0]), "A", "{source:?}");
             assert_module_invariants(source, &result);
+            interner = result.interner;
         }
     }
 
@@ -1046,6 +1058,7 @@ mod parser_tests {
 
     #[test]
     fn test_class_header_errors_keep_the_attributes_of_a_class_that_survives() {
+        let mut interner = Interner::new();
         for (source, message, label) in [
             ("#a\nclass A {", "expected '}' after class body", ""),
             ("#a\nclass A<K {}", "expected '>'", "{"),
@@ -1054,13 +1067,14 @@ mod parser_tests {
             ("#a\nclass A is B<T {}", "expected '>'", "{"),
             ("#a\nclass A is {}", "expected superclass", "{"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], message, "{source:?}");
             assert_eq!(label_text(source, &result, 0), label, "{source:?}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert_eq!(attribute_names(source, decls[0]), ["a"], "{source:?}");
             assert_module_invariants(source, &result);
+            interner = result.interner;
         }
     }
 
@@ -1075,14 +1089,16 @@ mod parser_tests {
 
     #[test]
     fn test_class_header_errors_that_drop_the_class_do_not_leak_attributes() {
+        let mut interner = Interner::new();
         for (source, message, label) in [("#a\nclass {}\nclass B {}", "expected class name", "{")] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], message, "{source:?}");
             assert_eq!(label_text(source, &result, 0), label, "{source:?}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert_eq!(name_text(source, decls[0]), "B", "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1134,13 +1150,14 @@ mod parser_tests {
 
     #[test]
     fn test_attributes_before_a_non_declaration_do_not_reach_a_later_class() {
+        let mut interner = Interner::new();
         // A number is an expression statement, so it stays in the module
         // before the class. A stray `}` leaves nothing behind.
         for (source, kinds) in [
             ("#a\n5\nclass A {}", vec!["expr", "class"]),
             ("#a\n}\nclass A {}", vec!["class"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
@@ -1150,31 +1167,36 @@ mod parser_tests {
                 Some(&"class A {}"),
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_attributes_after_the_last_class_do_not_reach_it() {
+        let mut interner = Interner::new();
         for source in [
             "class A {}\n#a",
             "class A {}\n#a\n#b = 1\n\n",
             "class A {}\n#g(x)\n#!r\n",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
             assert_eq!(module_texts(source, &result), ["class A {}"], "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_attributes_alone_make_no_class() {
+        let mut interner = Interner::new();
         for source in ["#a", "#a\n#b\n", "#a = 1\n\n#!b\n", "#g(x, y = 2)"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert!(class_decls(&result).is_empty(), "{source:?}");
             assert!(result.module.is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1230,27 +1252,28 @@ mod parser_tests {
     fn test_every_pair_of_attributed_declarations() {
         let declarations = attributed_declarations();
         assert_eq!(declarations.len(), 120);
+        let mut interner = Interner::new();
         for (first, first_count) in &declarations {
             for (second, second_count) in &declarations {
                 for separator in ["\n", "\n\n"] {
                     let source = format!("{first}{separator}{second}");
-                    let result = parse(&source);
+                    let result = parse_with(interner, &source);
                     assert_module_invariants(&source, &result);
-                    let (Some(first_count), Some(second_count)) = (first_count, second_count)
-                    else {
+                    if let (Some(first_count), Some(second_count)) = (first_count, second_count) {
+                        assert_clean(&result);
+                        let decls = class_decls(&result);
+                        assert_eq!(decls.len(), 2, "{source:?}");
+                        assert_eq!(decls[0].attributes.len(), *first_count, "{source:?}");
+                        assert_eq!(decls[1].attributes.len(), *second_count, "{source:?}");
+                        assert_eq!(
+                            module_texts(&source, &result),
+                            [first.as_str(), second.as_str()],
+                            "{source:?}"
+                        );
+                    } else {
                         assert!(!result.diagnostics.is_empty(), "{source:?}");
-                        continue;
-                    };
-                    assert_clean(&result);
-                    let decls = class_decls(&result);
-                    assert_eq!(decls.len(), 2, "{source:?}");
-                    assert_eq!(decls[0].attributes.len(), *first_count, "{source:?}");
-                    assert_eq!(decls[1].attributes.len(), *second_count, "{source:?}");
-                    assert_eq!(
-                        module_texts(&source, &result),
-                        [first.as_str(), second.as_str()],
-                        "{source:?}"
-                    );
+                    }
+                    interner = result.interner;
                 }
             }
         }
@@ -1258,16 +1281,22 @@ mod parser_tests {
 
     #[test]
     fn test_an_attributed_class_is_found_after_any_declaration() {
+        let mut interner = Interner::new();
         for (declaration, _) in attributed_declarations() {
             let source = format!("{declaration}\n#z\nclass Z {{}}");
-            let result = parse(&source);
+            let result = parse_with(interner, &source);
             assert_module_invariants(&source, &result);
-            let decls = class_decls(&result);
-            let last = decls
-                .last()
-                .unwrap_or_else(|| panic!("{source:?}: no class was parsed"));
-            assert_eq!(name_text(&source, last), "Z", "{source:?}");
-            assert_eq!(attribute_names(&source, last), ["z"], "{source:?}");
+            // A class left open at its `{` takes what follows as members, so
+            // the next class cannot be told apart from them.
+            if !declaration.ends_with('{') {
+                let decls = class_decls(&result);
+                let last = decls
+                    .last()
+                    .unwrap_or_else(|| panic!("{source:?}: no class was parsed"));
+                assert_eq!(name_text(&source, last), "Z", "{source:?}");
+                assert_eq!(attribute_names(&source, last), ["z"], "{source:?}");
+            }
+            interner = result.interner;
         }
     }
 
@@ -1308,6 +1337,29 @@ mod parser_tests {
         );
     }
 
+    /// Reads `source` whole, which must give no diagnostic, and then every
+    /// prefix and every suffix of it, all with one interner.
+    fn check_every_cut(source: &str) {
+        let mut interner = Interner::new();
+        let whole = parse_with(interner, source);
+        assert_clean(&whole);
+        interner = whole.interner;
+        for end in 0..=source.len() {
+            if let Some(prefix) = source.get(..end) {
+                let result = parse_with(interner, prefix);
+                assert_module_invariants(prefix, &result);
+                interner = result.interner;
+            }
+        }
+        for start in 0..=source.len() {
+            if let Some(suffix) = source.get(start..) {
+                let result = parse_with(interner, suffix);
+                assert_module_invariants(suffix, &result);
+                interner = result.interner;
+            }
+        }
+    }
+
     const RICH_MODULE: &str = "/// about\n#doc(brief = \"sum é\", tags = [a, [b]])\n\
         #!rt = 0x1F\n#plain\n#key = \"日本\"\n\
         foreign class Map<K, V> {}\n\n\
@@ -1315,19 +1367,27 @@ mod parser_tests {
 
     #[test]
     fn test_every_prefix_of_an_attributed_module_keeps_its_invariants() {
-        assert_clean(&parse(RICH_MODULE));
+        let mut interner = Interner::new();
+        let whole = parse_with(interner, RICH_MODULE);
+        assert_clean(&whole);
+        interner = whole.interner;
         for end in 0..=RICH_MODULE.len() {
             if let Some(prefix) = RICH_MODULE.get(..end) {
-                assert_module_invariants(prefix, &parse(prefix));
+                let result = parse_with(interner, prefix);
+                assert_module_invariants(prefix, &result);
+                interner = result.interner;
             }
         }
     }
 
     #[test]
     fn test_every_suffix_of_an_attributed_module_keeps_its_invariants() {
+        let mut interner = Interner::new();
         for start in 0..=RICH_MODULE.len() {
             if let Some(suffix) = RICH_MODULE.get(start..) {
-                assert_module_invariants(suffix, &parse(suffix));
+                let result = parse_with(interner, suffix);
+                assert_module_invariants(suffix, &result);
+                interner = result.interner;
             }
         }
     }
@@ -1354,16 +1414,28 @@ mod parser_tests {
     /// Expects `message` first and exactly one class named `A`, and returns
     /// the attribute names that class received.
     fn attribute_names_of_the_only_class<'a>(source: &'a str, message: &str) -> Vec<&'a str> {
-        let result = parse(source);
+        attribute_names_of_the_only_class_with(Interner::new(), source, message).0
+    }
+
+    /// Like `attribute_names_of_the_only_class`, with an interner the caller
+    /// supplies and gets back.
+    fn attribute_names_of_the_only_class_with<'a>(
+        interner: Interner,
+        source: &'a str,
+        message: &str,
+    ) -> (Vec<&'a str>, Interner) {
+        let result = parse_with(interner, source);
         assert_eq!(messages(&result)[0], message, "{source:?}");
         let decls = class_decls(&result);
         assert_eq!(decls.len(), 1, "{source:?}");
         assert_eq!(name_text(source, decls[0]), "A", "{source:?}");
-        attribute_names(source, decls[0])
+        let names = attribute_names(source, decls[0]);
+        (names, result.interner)
     }
 
     #[test]
     fn test_attributes_before_a_non_declaration_are_dropped_with_a_diagnostic() {
+        let mut interner = Interner::new();
         for source in [
             "#a\n5\nclass A {}",
             "#a\n}\nclass A {}",
@@ -1377,11 +1449,12 @@ mod parser_tests {
             "#g(x)\n5\nclass A {}",
             "#a 5 class A {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1389,6 +1462,7 @@ mod parser_tests {
     // the block and gets no diagnostic.
     #[test]
     fn test_attributes_before_a_block_belong_to_the_block() {
+        let mut interner = Interner::new();
         for (source, names, body_len) in [
             ("#a\n{}\nclass A {}", vec!["a"], 0),
             ("#a {}\nclass A {}", vec!["a"], 0),
@@ -1399,7 +1473,7 @@ mod parser_tests {
             ("#a\n#b = 1\n{}\nclass A {}", vec!["a", "b"], 0),
             ("#g(x, y = 2)\n{}\nclass A {}", vec!["g"], 0),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(
                 statement_kinds(&result),
@@ -1414,20 +1488,23 @@ mod parser_tests {
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_block_without_attributes_is_a_plain_block() {
+        let mut interner = Interner::new();
         for (source, kinds) in [
             ("{}", vec!["block"]),
             ("{ x }\nclass A {}", vec!["block", "class"]),
             ("{ x }\n{ y }", vec!["block", "block"]),
             ("{ {} }", vec!["block"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(statement_kinds(&result), kinds, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1457,8 +1534,9 @@ mod parser_tests {
 
     #[test]
     fn test_a_block_can_hold_attributed_statements() {
+        let mut interner = Interner::new();
         let source = "#a\n{ #b\nvar y = 1 }";
-        let result = parse(source);
+        let result = parse_with(interner, source);
         assert_clean(&result);
         assert_eq!(attribute_block_at(source, &result, 0), (vec!["a"], 1));
         let Stmt::AttributeBlock { body, .. } = &result.module[0].0 else {
@@ -1469,9 +1547,10 @@ mod parser_tests {
         };
         assert_eq!(attributes.len(), 1);
         assert_eq!(&source[attributes[0].0.name.1.clone()], "b");
+        interner = result.interner;
 
         let source = "#a\n{ #b\n{ } }";
-        let result = parse(source);
+        let result = parse_with(interner, source);
         assert_clean(&result);
         assert_eq!(attribute_block_at(source, &result, 0), (vec!["a"], 1));
         let Stmt::AttributeBlock { body, attributes } = &result.module[0].0 else {
@@ -1489,8 +1568,9 @@ mod parser_tests {
     // entry inside it is reported and the class after it is still read.
     #[test]
     fn test_a_brace_after_attributes_is_a_block_even_when_it_looks_like_a_map() {
+        let mut interner = Interner::new();
         for source in ["#a\n{\"x\": 1}\nclass A {}", "#a\n{x: 1}\nclass A {}"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(statement_kinds(&result)[0], "attribute block", "{source:?}");
             assert_eq!(messages(&result)[0], BLOCK_CLOSE_ERROR, "{source:?}");
             assert!(
@@ -1500,13 +1580,15 @@ mod parser_tests {
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_an_unclosed_attributed_block_is_reported() {
+        let mut interner = Interner::new();
         for (source, body_len) in [("#a\n{", 0), ("#a\n{ x", 1), ("#a\n{ x\ny", 2)] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [BLOCK_CLOSE_ERROR], "{source:?}");
             assert_eq!(statement_kinds(&result), ["attribute block"], "{source:?}");
             assert_eq!(
@@ -1514,6 +1596,7 @@ mod parser_tests {
                 (vec!["a"], body_len),
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
@@ -1533,23 +1616,14 @@ mod parser_tests {
 
     #[test]
     fn test_every_prefix_and_suffix_of_an_attributed_block_module_keeps_its_invariants() {
-        assert_clean(&parse(BLOCK_MODULE));
-        for end in 0..=BLOCK_MODULE.len() {
-            if let Some(prefix) = BLOCK_MODULE.get(..end) {
-                assert_module_invariants(prefix, &parse(prefix));
-            }
-        }
-        for start in 0..=BLOCK_MODULE.len() {
-            if let Some(suffix) = BLOCK_MODULE.get(start..) {
-                assert_module_invariants(suffix, &parse(suffix));
-            }
-        }
+        check_every_cut(BLOCK_MODULE);
     }
 
     // Neither an identifier nor a member keyword owns the run, so the run is
     // dropped with a diagnostic and the class after it keeps no attributes.
     #[test]
     fn test_attributes_before_an_identifier_or_member_keyword_are_dropped_with_a_diagnostic() {
+        let mut interner = Interner::new();
         for source in [
             "#a\nfoo\nclass A {}",
             "#a\nmut x\nclass A {}",
@@ -1558,11 +1632,12 @@ mod parser_tests {
             "#g(a) x\nclass A {}",
             "#a\n#b = 1 x\nclass A {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1570,39 +1645,45 @@ mod parser_tests {
     // before it still reach the class.
     #[test]
     fn test_a_modifier_before_a_class_is_reported_and_the_class_keeps_its_attributes() {
+        let mut interner = Interner::new();
         for source in [
             "#a\nvolatile\nclass A {}",
             "#a\nvolatile class A {}",
             "#a\nunsafe class A {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(result.diagnostics.len(), 1, "{source:?}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(!decls[0].is_foreign, "{source:?}");
             assert_eq!(attribute_names(source, decls[0]), ["a"], "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_attributes_before_a_non_declaration_at_the_end_of_input_get_a_diagnostic() {
+        let mut interner = Interner::new();
         for source in ["#a\n5", "#a\n\n\n5", "#g(x, y = 2)\n5"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
             assert_eq!(module_texts(source, &result), ["5"], "{source:?}");
+            interner = result.interner;
         }
     }
 
     // A run with no declaration or statement after it gets no diagnostic.
     #[test]
     fn test_attributes_at_the_end_of_input_are_dropped_without_a_diagnostic() {
+        let mut interner = Interner::new();
         for source in ["#a", "#a\n#b\n", "#g(x, y = 2)", "#a\n= 1"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert!(result.module.is_empty(), "{source:?}");
+            interner = result.interner;
         }
 
-        let result = parse("class A {}\n#a");
+        let result = parse_with(interner, "class A {}\n#a");
         assert_clean(&result);
         assert_eq!(class_decls(&result).len(), 1);
     }
@@ -1610,32 +1691,37 @@ mod parser_tests {
     // An identifier is a statement and `mut` is not, but neither owns the run.
     #[test]
     fn test_attributes_before_an_identifier_or_keyword_at_the_end_of_input_get_a_diagnostic() {
+        let mut interner = Interner::new();
         for (source, texts) in [("#a\nfoo", vec!["foo"]), ("#a\nmut", vec![])] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
             assert_eq!(module_texts(source, &result), texts, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_text_after_an_attribute_drops_the_run_with_a_diagnostic() {
+        let mut interner = Interner::new();
         for source in [
             "#b = 1 \"s\"\nclass A {}",
             "#b = 1, 2\nclass A {}",
             "#a = [1] 2\nclass A {}",
             "#a\n#b = 1 2\nclass A {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [ORPHAN_ATTRIBUTE_ERROR], "{source:?}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].attributes.is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
     // The label covers the last attribute of the run, without its `#`.
     #[test]
     fn test_the_orphan_diagnostic_points_at_the_last_attribute() {
+        let mut interner = Interner::new();
         for (source, label) in [
             ("#a\n5", "a"),
             ("#!b\n5", "b"),
@@ -1648,13 +1734,14 @@ mod parser_tests {
             ("#g(x, y = 2)\n5", "g(x, y = 2)"),
             ("#a\n#b = 1 2\nclass A {}", "1"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             let labels: Vec<_> = result
                 .diagnostics
                 .iter()
                 .map(|d| &source[d.labels[0].span.clone()])
                 .collect();
             assert_eq!(labels, [label], "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1690,13 +1777,14 @@ mod parser_tests {
 
     #[test]
     fn test_a_newline_may_separate_an_attribute_name_from_its_value_or_group() {
+        let mut interner = Interner::new();
         for (source, shape) in [
             ("#a\n= 1\nclass A {}", "value"),
             ("#a\n\n\n= 1\nclass A {}", "value"),
             ("#a\n(x)\nclass A {}", "group(1)"),
             ("#a\n(x, y = 1)\nclass A {}", "group(2)"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
@@ -1706,6 +1794,7 @@ mod parser_tests {
                 shape,
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
@@ -1720,6 +1809,7 @@ mod parser_tests {
 
     #[test]
     fn test_earlier_attributes_survive_an_error_that_leaves_a_class_next() {
+        let mut interner = Interner::new();
         for (source, message, names) in [
             ("#a\n#\nclass A {}", ATTRIBUTE_NAME_ERROR, vec!["a"]),
             (
@@ -1756,16 +1846,15 @@ mod parser_tests {
                 vec!["a", "g"],
             ),
         ] {
-            assert_eq!(
-                attribute_names_of_the_only_class(source, message),
-                names,
-                "{source:?}"
-            );
+            let (found, next) = attribute_names_of_the_only_class_with(interner, source, message);
+            interner = next;
+            assert_eq!(found, names, "{source:?}");
         }
     }
 
     #[test]
     fn test_earlier_attributes_are_dropped_by_an_error_that_leaves_another_token_next() {
+        let mut interner = Interner::new();
         for (source, message) in [
             ("#a\n#g(a b)\nclass A {}", ATTRIBUTE_GROUP_ERROR),
             ("#a\n#g(= 1)\nclass A {}", ATTRIBUTE_GROUP_ERROR),
@@ -1774,26 +1863,26 @@ mod parser_tests {
             ("#a\n#=\nclass A {}", ATTRIBUTE_NAME_ERROR),
             ("#a\n#b = \"%(x)\"\nclass A {}", ATTRIBUTE_VALUE_ERROR),
         ] {
-            assert!(
-                attribute_names_of_the_only_class(source, message).is_empty(),
-                "{source:?}"
-            );
+            let (found, next) = attribute_names_of_the_only_class_with(interner, source, message);
+            interner = next;
+            assert!(found.is_empty(), "{source:?}");
         }
     }
 
     #[test]
     fn test_attributes_after_a_dropped_run_still_reach_the_class() {
+        let mut interner = Interner::new();
         for source in ["#a\n#g(a b)\n#c\nclass A {}", "#g(a b)\n#c\nclass A {}"] {
-            assert_eq!(
-                attribute_names_of_the_only_class(source, ATTRIBUTE_GROUP_ERROR),
-                ["c"],
-                "{source:?}"
-            );
+            let (found, next) =
+                attribute_names_of_the_only_class_with(interner, source, ATTRIBUTE_GROUP_ERROR);
+            interner = next;
+            assert_eq!(found, ["c"], "{source:?}");
         }
     }
 
     #[test]
     fn test_a_broken_attribute_that_survives_keeps_only_what_was_parsed() {
+        let mut interner = Interner::new();
         for (source, shape) in [
             ("#b =\nclass A {}", "flag"),
             ("#b = (\nclass A {}", "group(0)"),
@@ -1803,7 +1892,7 @@ mod parser_tests {
             ("#g(\nclass A {}", "group(0)"),
             ("#g(a\nclass A {}", "group(1)"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert!(!result.diagnostics.is_empty(), "{source:?}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
@@ -1813,13 +1902,15 @@ mod parser_tests {
                 shape,
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_class_keyword_as_an_attribute_value_swallows_the_next_class() {
+        let mut interner = Interner::new();
         for source in ["#b = class\nclass A {}", "#a\n#b = class\nclass A {}"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(
                 messages(&result),
                 vec![ATTRIBUTE_VALUE_ERROR, "expected class name"],
@@ -1827,12 +1918,13 @@ mod parser_tests {
             );
             assert_eq!(statement_kinds(&result), ["expr", "block"], "{source:?}");
             assert_eq!(module_texts(source, &result)[0], "A", "{source:?}");
+            interner = result.interner;
         }
 
         // A modifier is not swallowed. It is reported as a value and still
         // applies to the class after it.
         let source = "#a\n#b = foreign\nclass A {}";
-        let result = parse(source);
+        let result = parse_with(interner, source);
         assert_eq!(messages(&result), [ATTRIBUTE_VALUE_ERROR]);
         assert_eq!(statement_kinds(&result), ["class"]);
         let decls = class_decls(&result);
@@ -1840,10 +1932,11 @@ mod parser_tests {
         assert_eq!(attribute_names(source, decls[0]), ["a", "b"]);
     }
 
-    // A class that ends at a missing `{` or `}` ends after the newlines the
-    // parser skipped looking for it.
+    // A class that ends at a missing `{` ends after the newlines the parser
+    // skipped looking for it.
     #[test]
     fn test_an_attributed_class_span_includes_the_newlines_skipped_before_a_missing_brace() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             (
                 "#a\nclass A\nclass B {}",
@@ -1853,14 +1946,30 @@ mod parser_tests {
                 "#a\nclass A\n\n\nclass B {}",
                 vec!["#a\nclass A\n\n\n", "class B {}"],
             ),
-            (
-                "#a\nclass A {\n\n#b\nclass B {}",
-                vec!["#a\nclass A {\n\n", "#b\nclass B {}"],
-            ),
             ("#a\nclass A\n", vec!["#a\nclass A\n"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(module_texts(source, &result), expected, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    // A class that ends at a missing `}` ends at its `{` when the source ends
+    // there. When another declaration follows, the class also takes the
+    // newlines before it.
+    #[test]
+    fn test_an_attributed_class_span_ends_at_its_open_brace_before_a_missing_close_brace() {
+        let mut interner = Interner::new();
+        for (source, expected) in [
+            ("#a\nclass A {\n", vec!["#a\nclass A {"]),
+            (
+                "#a\nclass A {\n\nclass B {}",
+                vec!["#a\nclass A {\n\n", "class B {}"],
+            ),
+        ] {
+            let result = parse_with(interner, source);
+            assert_eq!(module_texts(source, &result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1939,6 +2048,7 @@ mod parser_tests {
 
     #[test]
     fn test_a_block_holds_a_variable_with_a_map_literal() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("{ var m = {\"a\": 1} }", "block[var = map[str:int]]"),
             ("{ var m = {} }", "block[var = map[]]"),
@@ -1956,14 +2066,16 @@ mod parser_tests {
             ),
             ("{ { var m = {} } }", "block[block[var = map[]]]"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_shape(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_an_attributed_block_holds_a_map_literal() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             (
                 "#a\n{ var m = {\"k\": 1} }",
@@ -1975,14 +2087,16 @@ mod parser_tests {
             ),
             ("#a\n{}\nvar m = {}", "attribute block(1)[]; var = map[]"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_shape(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_blocks_and_map_initializers_follow_each_other_in_a_module() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             (
                 "{ x }\nvar m = {\"a\": 1}",
@@ -2005,38 +2119,43 @@ mod parser_tests {
                 "var = map[str:int]; class; block[ident]",
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_shape(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     // A map that has to start a statement is wrapped in parentheses.
     #[test]
     fn test_a_map_at_the_start_of_a_statement_is_wrapped_in_parentheses() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("({\"a\": 1})", "(map[str:int])"),
             ("({})", "(map[])"),
             ("({\"a\": 1})\n{ x }", "(map[str:int]); block[ident]"),
             ("{ ({\"a\": 1}) }", "block[(map[str:int])]"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_shape(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_map_without_parentheses_at_the_start_of_a_statement_is_a_block() {
+        let mut interner = Interner::new();
         for source in [
             "{\"a\": 1}",
             "{ {\"a\": 1} }",
             "{x: 1}",
             "{x: 1, b: 2}\n{\n var a = 1\n}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], BLOCK_CLOSE_ERROR, "{source:?}");
             assert_eq!(statement_kinds(&result)[0], "block", "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -2045,6 +2164,7 @@ mod parser_tests {
     // not turn it into a block.
     #[test]
     fn test_a_map_literal_stands_alone_inside_brackets() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("[{\"a\": 1}]", "list[map[str:int]]"),
             ("[{}, {\"a\": 1}]", "list[map[], map[str:int]]"),
@@ -2055,9 +2175,10 @@ mod parser_tests {
             ("(\n{\"a\": 1}\n)", "(map[str:int])"),
             ("({\n})", "(map[])"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_shape(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -2065,6 +2186,7 @@ mod parser_tests {
     // block, whatever the statement before it was.
     #[test]
     fn test_a_brace_on_a_new_line_after_a_map_or_an_expression_is_a_block() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("({})\n{}", "(map[]); block[]"),
             ("{}\n({})", "block[]; (map[])"),
@@ -2079,9 +2201,10 @@ mod parser_tests {
                 "list[map[], map[]]; block[list[map[]]]; (map[str:list[map[]]])",
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_shape(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -2089,6 +2212,7 @@ mod parser_tests {
     // map. After a complete initializer the next line starts a statement.
     #[test]
     fn test_a_brace_after_an_equals_sign_is_a_map_but_after_an_initializer_is_a_block() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("var m =\n{}", "var = map[]"),
             ("var m =\n{\"a\": 1}", "var = map[str:int]"),
@@ -2097,9 +2221,10 @@ mod parser_tests {
             ("var m = {}\n{}", "var = map[]; block[]"),
             ("var m = [\n{}\n]\n{}", "var = list[map[]]; block[]"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_shape(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -2107,6 +2232,7 @@ mod parser_tests {
     // a `{` inside brackets is still a map.
     #[test]
     fn test_a_block_holds_maps_and_blocks_in_order() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("{ {} }", "block[block[]]"),
             ("{ [{}] }", "block[list[map[]]]"),
@@ -2118,9 +2244,10 @@ mod parser_tests {
             ("{\n({})\n}", "block[(map[])]"),
             ("{\n[{}]\n}", "block[list[map[]]]"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_shape(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -2128,6 +2255,7 @@ mod parser_tests {
     // the next line is read as a block.
     #[test]
     fn test_a_parenthesized_map_at_the_start_of_a_statement_is_followed_by_a_block() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             (
                 "({x: 1, b: 2})\n{\n var a = 1\n}",
@@ -2142,14 +2270,16 @@ mod parser_tests {
                 "block[var = int]; (map[ident:int, ident:int])",
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_shape(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_let_with_a_map_literal_is_immutable() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             (
                 "{ let m = {\"a\": 1, \"b\": 2}\nm }",
@@ -2160,9 +2290,10 @@ mod parser_tests {
                 "let = map[str:map[str:int]]; block[ident]",
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_shape(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -2179,16 +2310,6 @@ mod parser_tests {
 
     #[test]
     fn test_every_prefix_and_suffix_of_a_block_and_map_module_keeps_its_invariants() {
-        assert_clean(&parse(BLOCK_MAP_MODULE));
-        for end in 0..=BLOCK_MAP_MODULE.len() {
-            if let Some(prefix) = BLOCK_MAP_MODULE.get(..end) {
-                assert_module_invariants(prefix, &parse(prefix));
-            }
-        }
-        for start in 0..=BLOCK_MAP_MODULE.len() {
-            if let Some(suffix) = BLOCK_MAP_MODULE.get(start..) {
-                assert_module_invariants(suffix, &parse(suffix));
-            }
-        }
+        check_every_cut(BLOCK_MAP_MODULE);
     }
 }

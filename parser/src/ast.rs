@@ -214,9 +214,24 @@ pub enum Expr {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum Member {
+    Method(Method),
+    /// Explicit field declarations: `var _x:Num = 4.5`
+    Field {
+        name: SymbolId,
+        mutable: bool,
+        type_hint: Option<Spanned<Type>>,
+        initializer: Option<Spanned<Expr>>,
+        attributes: Vec<Spanned<Attribute>>,
+        is_static: bool,
+        is_volatile: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProtocolDecl {
-    pub name: Spanned<SymbolId>,       // type names are interned
-    pub methods: Vec<Spanned<Method>>,
+    pub name: Spanned<SymbolId>, // type names are interned
+    pub members: Vec<Spanned<Member>>,
     pub type_args: Vec<Spanned<Type>>,       // List<T>
     pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
 }
@@ -227,23 +242,20 @@ pub struct ClassDecl {
     pub parent: Option<Spanned<Type>>, // super class
     pub is_foreign: bool,
     pub is_view: bool,
-    pub methods: Vec<Spanned<Method>>,
+    pub members: Vec<Spanned<Member>>,
     pub type_args: Vec<Spanned<Type>>,       // List<T>
     pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Method {
-    pub name: Spanned<SymbolId>, // names are interned
-    pub signature: MethodSig,
+    pub signature: Spanned<MethodSig>,
     pub attributes: Vec<Spanned<Attribute>>, // Metadata annotations: `#link(c)` or `#hidden = true`
-    pub body: Option<Spanned<Stmt>>,
+    pub body: Vec<Spanned<Stmt>>,
     pub ret: Option<Spanned<Type>>,
     pub is_public: bool,
     pub is_static: bool,
     pub is_foreign: bool,
-    pub is_unsafe: bool,
-    pub volatile: bool,
     pub type_args: Vec<Spanned<Type>>, // `System.run<Entity>()`
     pub mutable: bool,                 // `mut append(b: UInt8) { _bytes.add(b) }`
     pub take: bool,                    // `take finish(): List<UInt8> { _bytes }`
@@ -534,18 +546,15 @@ mod ast_tests {
 
     fn method(n: usize) -> Method {
         Method {
-            name: sp(sym(n)),
-            signature: MethodSig::Named {
+            signature: sp(MethodSig::Named {
                 name: sym(n),
                 params: vec![],
-            },
+            }),
             attributes: vec![],
-            body: None,
+            body: vec![],
             is_public: false,
             is_static: false,
             is_foreign: false,
-            is_unsafe: false,
-            volatile: false,
             type_args: vec![],
             mutable: false,
             take: false,
@@ -559,7 +568,32 @@ mod ast_tests {
             parent: None,
             is_foreign: false,
             is_view: false,
-            methods: vec![],
+            members: vec![],
+            type_args: vec![],
+            attributes: vec![],
+        }
+    }
+
+    fn member(n: usize) -> Spanned<Member> {
+        sp(Member::Method(method(n)))
+    }
+
+    fn field(n: usize) -> Member {
+        Member::Field {
+            name: sym(n),
+            mutable: false,
+            type_hint: None,
+            initializer: None,
+            attributes: vec![],
+            is_static: false,
+            is_volatile: false,
+        }
+    }
+
+    fn protocol(n: usize) -> ProtocolDecl {
+        ProtocolDecl {
+            name: sp(sym(n)),
+            members: vec![],
             type_args: vec![],
             attributes: vec![],
         }
@@ -1432,14 +1466,6 @@ mod ast_tests {
                 ..method(1)
             },
             Method {
-                is_unsafe: true,
-                ..method(1)
-            },
-            Method {
-                volatile: true,
-                ..method(1)
-            },
-            Method {
                 mutable: true,
                 ..method(1)
             },
@@ -1448,7 +1474,11 @@ mod ast_tests {
                 ..method(1)
             },
             Method {
-                body: Some(sp(Stmt::Block(vec![]))),
+                body: vec![sp(Stmt::Break)],
+                ..method(1)
+            },
+            Method {
+                ret: Some(sp(Type::Never)),
                 ..method(1)
             },
             Method {
@@ -1484,7 +1514,11 @@ mod ast_tests {
                 ..class(1)
             },
             ClassDecl {
-                methods: vec![sp(method(1))],
+                members: vec![member(1)],
+                ..class(1)
+            },
+            ClassDecl {
+                members: vec![sp(field(1))],
                 ..class(1)
             },
             ClassDecl {
@@ -1506,11 +1540,189 @@ mod ast_tests {
     #[test]
     fn class_method_order_matters() {
         let make = |order: [usize; 2]| ClassDecl {
-            methods: order.iter().map(|&n| sp(method(n))).collect(),
+            members: order.iter().map(|&n| member(n)).collect(),
             ..class(1)
         };
         assert_eq!(make([1, 2]), make([1, 2]));
         assert_ne!(make([1, 2]), make([2, 1]));
+    }
+
+    #[test]
+    fn class_field_order_matters() {
+        let make = |order: [usize; 2]| ClassDecl {
+            members: order.iter().map(|&n| sp(field(n))).collect(),
+            ..class(1)
+        };
+        assert_eq!(make([1, 2]), make([1, 2]));
+        assert_ne!(make([1, 2]), make([2, 1]));
+    }
+
+    #[test]
+    fn class_members_keep_the_order_of_fields_and_methods() {
+        let make = |fields_first: bool| {
+            let mut members = vec![member(1), sp(field(1))];
+            if fields_first {
+                members.reverse();
+            }
+            ClassDecl {
+                members,
+                ..class(1)
+            }
+        };
+        assert_eq!(make(false), make(false));
+        assert_ne!(make(false), make(true));
+    }
+
+    // Members.
+
+    #[test]
+    fn member_variants_are_distinct() {
+        let typed = Member::Field {
+            name: sym(1),
+            mutable: false,
+            type_hint: Some(sp(Type::TypeSelf(vec![]))),
+            initializer: None,
+            attributes: vec![],
+            is_static: false,
+            is_volatile: false,
+        };
+        let initialized = Member::Field {
+            name: sym(1),
+            type_hint: None,
+            mutable: false,
+            initializer: Some(sp(Expr::Null)),
+            attributes: vec![],
+            is_static: false,
+            is_volatile: false,
+        };
+        let both = Member::Field {
+            name: sym(1),
+            mutable: false,
+            type_hint: Some(sp(Type::TypeSelf(vec![]))),
+            initializer: Some(sp(Expr::Null)),
+            attributes: vec![],
+            is_static: false,
+            is_volatile: false,
+        };
+        assert_all_distinct(&[
+            Member::Method(method(1)),
+            Member::Method(method(2)),
+            field(1),
+            field(2),
+            typed,
+            initialized,
+            both,
+        ]);
+    }
+
+    #[test]
+    fn a_field_and_a_method_with_the_same_name_differ() {
+        assert_ne!(Member::Method(method(1)), field(1));
+    }
+
+    #[test]
+    fn a_field_initializer_must_match_to_compare_equal() {
+        let make = |expr: Expr| Member::Field {
+            name: sym(1),
+            type_hint: None,
+            mutable: false,
+            initializer: Some(sp(expr)),
+            attributes: vec![],
+            is_static: false,
+            is_volatile: false,
+        };
+        assert_eq!(make(Expr::Null), make(Expr::Null));
+        assert_ne!(make(Expr::Null), make(Expr::Bool(true)));
+    }
+
+    #[test]
+    fn a_member_method_compares_by_its_method() {
+        let flagged = Method {
+            is_static: true,
+            ..method(1)
+        };
+        assert_eq!(Member::Method(method(1)), Member::Method(method(1)));
+        assert_ne!(Member::Method(method(1)), Member::Method(flagged));
+    }
+
+    #[test]
+    fn members_clone_to_equal_values() {
+        assert_clone_equal(&[Member::Method(method(1)), field(1)]);
+    }
+
+    // Protocols.
+
+    #[test]
+    fn protocol_decl_fields_each_change_equality() {
+        let base = protocol(1);
+        let variants = vec![
+            ProtocolDecl {
+                members: vec![member(1)],
+                ..protocol(1)
+            },
+            ProtocolDecl {
+                members: vec![sp(field(1))],
+                ..protocol(1)
+            },
+            ProtocolDecl {
+                type_args: vec![sp(Type::TypeSelf(vec![]))],
+                ..protocol(1)
+            },
+            ProtocolDecl {
+                attributes: vec![sp(flag(1))],
+                ..protocol(1)
+            },
+            protocol(2),
+        ];
+        assert_eq!(base, protocol(1));
+        for (i, v) in variants.iter().enumerate() {
+            assert_ne!(&base, v, "variant {i} equals the base protocol");
+        }
+        assert_all_distinct(&variants);
+    }
+
+    #[test]
+    fn protocol_member_order_matters() {
+        let make = |order: [usize; 2]| ProtocolDecl {
+            members: order.iter().map(|&n| member(n)).collect(),
+            ..protocol(1)
+        };
+        assert_eq!(make([1, 2]), make([1, 2]));
+        assert_ne!(make([1, 2]), make([2, 1]));
+    }
+
+    #[test]
+    fn protocol_members_keep_the_order_of_fields_and_methods() {
+        let make = |fields_first: bool| {
+            let mut members = vec![member(1), sp(field(1))];
+            if fields_first {
+                members.reverse();
+            }
+            ProtocolDecl {
+                members: members,
+                ..protocol(1)
+            }
+        };
+        assert_eq!(make(false), make(false));
+        assert_ne!(make(false), make(true));
+    }
+
+    #[test]
+    fn a_protocol_statement_compares_by_its_declaration() {
+        assert_eq!(Stmt::Protocol(protocol(1)), Stmt::Protocol(protocol(1)));
+        assert_ne!(Stmt::Protocol(protocol(1)), Stmt::Protocol(protocol(2)));
+        assert_ne!(Stmt::Protocol(protocol(1)), Stmt::Class(class(1)));
+    }
+
+    #[test]
+    fn protocols_clone_to_equal_values() {
+        let full = ProtocolDecl {
+            members: vec![member(1), sp(field(2))],
+            type_args: vec![sp(Type::TypeSelf(vec![]))],
+            attributes: vec![sp(flag(1))],
+            ..protocol(1)
+        };
+        assert_clone_equal(&[protocol(1), full]);
     }
 
     // Attributes.

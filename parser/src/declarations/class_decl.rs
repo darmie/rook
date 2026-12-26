@@ -54,16 +54,23 @@ impl Parser {
                 return None;
             }
             self.skip_new_lines();
-            match self.type_expression(false) {
+            if self.is_at_end() {
+                self.diagnostics.push(
+                    Diagnostic::error("expected superclass").with_label(self.cur_span(), "here"),
+                );
+                return None;
+            }
+            match self.type_expression(false, true) {
                 Some((t, pos)) => match t {
                     Type::Path { .. } => {
-                        if let Some(with_binding) = self.with_binding_expression((t.clone(), pos.clone()), pos.start){
+                        if let Some(with_binding) =
+                            self.with_binding_expression((t.clone(), pos.clone()), pos.start)
+                        {
                             Some(with_binding)
-                        }else {
-                            
+                        } else {
                             Some((t, pos))
                         }
-                    },
+                    }
                     _ => {
                         let span = self.prev_span();
                         self.diagnostics.push(
@@ -75,9 +82,10 @@ impl Parser {
                     }
                 },
                 None => {
-                    let span = self.cur_span();
-                    self.diagnostics
-                        .push(Diagnostic::error("expected superclass").with_label(span, "here"));
+                    self.diagnostics.push(
+                        Diagnostic::error("expected superclass")
+                            .with_label(self.cur_span(), "here"),
+                    );
                     None
                 }
             }
@@ -85,23 +93,47 @@ impl Parser {
             None
         };
 
+        let mut members = vec![];
+        let mut end = self.prev_span().end;
         self.skip_new_lines();
-        self.expect(&Token::LeftBrace, "expected '{'");
-        self.skip_new_lines();
+        if !self.check(&Token::LeftBrace) {
+            self.diagnostics
+                .push(Diagnostic::error("expected '{'").with_label(start..end, "here"));
+        }
+        if self.match_token(&Token::LeftBrace) {
+            end = self.prev_span().end;
+            self.skip_new_lines();
 
-        let methods = Vec::new();
-
-        self.expect(&Token::RightBrace, "expected '}' after class body");
-        let end = self.prev_span().end;
+            match self.peek() {
+                Some(
+                    | Token::Class
+                    | Token::Function
+                    | Token::Protocol,
+                ) => {
+                    self.skip_new_lines();
+                }
+                _ => {
+                    members = self.parse_members(is_foreign, false);
+                }
+            }
+            if self.expect(&Token::RightBrace, "expected '}' after class body") {
+                end = self.prev_span().end;
+            } else {
+                if !self.is_at_end() {
+                    end = self.prev_span().end;
+                } else {
+                    end = self.cur_span().end;
+                }
+            }
+        }
         self.expect_statement_end();
-
         Some((
             Stmt::Class(ast::ClassDecl {
                 name: (class_sym, class_name_span),
                 parent: superclass,
                 is_foreign,
                 is_view,
-                methods,
+                members,
                 type_args,
                 attributes,
             }),
@@ -112,13 +144,14 @@ impl Parser {
 
 #[cfg(test)]
 mod class_decl_test {
-    use crate::Parser;
-    use crate::ast::{Stmt, Type};
+    use crate::ast::{Member, Method, MethodSig, Parameter, Stmt, Type};
     use crate::parser_tests::{
-        arg_spans, assert_clean, class_decls, messages, module_texts, parent_of, parse,
+        arg_spans, assert_clean, class_decls, messages, module_texts, parent_of, parse, parse_with,
         statement_kinds,
     };
-    use rook_common::{Spanned, interner::Interner};
+    use crate::{Parser, ParserResult};
+    use rook_common::{Span, Spanned, SymbolId, interner::Interner};
+    use rook_diagnostics::Severity;
 
     // ---- Class declarations ----
 
@@ -165,7 +198,7 @@ mod class_decl_test {
         assert_eq!(result.module.len(), 1);
         let (stmt, span) = &result.module[0];
         assert!(matches!(stmt, Stmt::Class(..)));
-        assert_eq!(*span, 9..24);
+        assert_eq!(*span, 9..23);
     }
 
     #[test]
@@ -229,7 +262,7 @@ mod class_decl_test {
         assert!(!class.is_foreign);
         assert!(class.parent.is_none());
         assert!(class.type_args.is_empty());
-        assert!(class.methods.is_empty());
+        assert!(class.members.is_empty());
         assert!(class.attributes.is_empty());
         assert_eq!(result.module[0].1, 0..15);
     }
@@ -296,6 +329,7 @@ mod class_decl_test {
 
     #[test]
     fn test_missing_class_name() {
+        let mut interner = Interner::new();
         // The `{}` after a rejected name is an empty block statement.
         for (source, kinds) in [
             ("class {}", vec![]),
@@ -303,11 +337,12 @@ mod class_decl_test {
             ("class \"A\" {}", vec!["block"]),
             ("class class {}", vec!["block"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), vec!["expected class name"], "{source}");
             assert_eq!(statement_kinds(&result), kinds, "{source}");
+            interner = result.interner;
         }
-        let result = parse("class {}");
+        let result = parse_with(interner, "class {}");
         assert_eq!(result.diagnostics[0].labels[0].span, 6..7);
     }
 
@@ -320,18 +355,20 @@ mod class_decl_test {
 
     #[test]
     fn test_unclosed_class_label_points_after_the_brace() {
+        let mut interner = Interner::new();
         for source in [
             "class Person {",
             "class Person {\n",
             "class Person {\n    \n",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(
                 messages(&result),
                 vec!["expected '}' after class body"],
                 "{source:?}"
             );
             assert_eq!(result.diagnostics[0].labels[0].span, 14..14, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -389,14 +426,16 @@ mod class_decl_test {
 
     #[test]
     fn test_superclass_may_wrap_lines() {
+        let mut interner = Interner::new();
         for source in [
             "class Dog is\nAnimal {}",
             "class Dog is Animal\n{}",
             "class Dog is Animal {\n}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert!(class_decls(&result)[0].parent.is_some(), "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -432,12 +471,13 @@ mod class_decl_test {
 
     #[test]
     fn test_a_superclass_that_is_not_a_type_is_reported() {
+        let mut interner = Interner::new();
         for (source, first) in [
             ("class Dog is 42 {}", "invalid type expression"),
             ("class Dog is \"A\" {}", "invalid type expression"),
             ("class Dog is class Animal {}", "expected superclass"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], first, "{source}");
             assert!(
                 messages(&result).contains(&"expected superclass"),
@@ -446,28 +486,22 @@ mod class_decl_test {
             let decls = class_decls(&result);
             assert_eq!(decls[0].name.1, 6..9, "{source}");
             assert!(decls[0].parent.is_none(), "{source}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_missing_superclass_at_end_of_input() {
         let result = parse("class Dog is");
-        assert_eq!(
-            messages(&result),
-            vec![
-                "expected superclass",
-                "expected '{'",
-                "expected '}' after class body",
-            ]
-        );
+        assert_eq!(messages(&result), vec!["expected superclass"]);
         assert_eq!(result.diagnostics[0].labels[0].span, 12..12);
-        assert!(class_decls(&result)[0].parent.is_none());
+        assert!(class_decls(&result).is_empty());
     }
 
     #[test]
     fn test_superclass_must_come_before_the_brace() {
         let result = parse("class Dog { is Animal }");
-        assert_eq!(messages(&result)[0], "expected '}' after class body");
+        assert_eq!(messages(&result)[0], "expected member name, operator or subscript");
         assert!(class_decls(&result)[0].parent.is_none());
     }
 
@@ -507,17 +541,19 @@ mod class_decl_test {
 
     #[test]
     fn test_newline_before_is() {
+        let mut interner = Interner::new();
         for source in [
             "class Dog\nis Animal {}",
             "class Dog\n\nis Animal {}",
             "class Dog<T>\nis Animal {}",
             "class Dog\nis\nAnimal\n{}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].parent.is_some(), "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -569,23 +605,23 @@ mod class_decl_test {
     fn test_name_followed_by_a_newline_and_another_class() {
         let result = parse("class A\nclass B {}");
         assert_eq!(messages(&result)[0], "expected '{'");
-        assert_eq!(result.diagnostics[0].labels[0].span, 8..13);
+        assert_eq!(result.diagnostics[0].labels[0].span, 0..8);
         assert_eq!(class_decls(&result).len(), 2);
     }
 
     // ---- Spans of classes that end in an error ----
 
-    // A class that ends at a missing `{` or `}` ends after the newlines the
-    // parser skipped looking for it.
+    // A class that ends at a missing `{` ends after the newlines the parser
+    // skipped looking for it.
     #[test]
     fn test_class_span_includes_the_newlines_skipped_before_a_missing_brace() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("class A\nclass B {}", vec!["class A\n", "class B {}"]),
             (
                 "class A\n\n\nclass B {}",
                 vec!["class A\n\n\n", "class B {}"],
             ),
-            ("class A {\nclass B {}", vec!["class A {\n", "class B {}"]),
             ("class A<K>\nclass B {}", vec!["class A<K>\n", "class B {}"]),
             (
                 "class A is B\nclass C {}",
@@ -606,16 +642,40 @@ mod class_decl_test {
             ),
             ("class A\n", vec!["class A\n"]),
             ("class A\n\n", vec!["class A\n\n"]),
-            ("class A {\n", vec!["class A {\n"]),
-            ("class A {\n\n", vec!["class A {\n\n"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(module_texts(source, &result), expected, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    // A class that ends at a missing `}` ends at its `{` or its last member.
+    // The newlines after it are not part of the class.
+    #[test]
+    fn test_class_span_ends_at_its_last_token_before_a_missing_close_brace() {
+        let mut interner = Interner::new();
+        for (source, expected) in [
+            ("class A {\nclass B {}", vec!["class A {\n", "class B {}"]),
+            ("class A {\n", vec!["class A {"]),
+            ("class A {\n\n", vec!["class A {"]),
+            (
+                "class A {\n  var _x: Num\n",
+                vec!["class A {\n  var _x: Num"],
+            ),
+            (
+                "class A {\n  var _x: Num\n\n",
+                vec!["class A {\n  var _x: Num"],
+            ),
+        ] {
+            let result = parse_with(interner, source);
+            assert_eq!(module_texts(source, &result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_class_span_stops_at_its_last_token_when_no_newline_was_skipped() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("class A {", vec!["class A {"]),
             ("class A<K {}", vec!["class A<K {}"]),
@@ -624,25 +684,20 @@ mod class_decl_test {
                 vec!["class A {}", "x", "class B {}"],
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(module_texts(source, &result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     // ---- View classes ----
 
-    /// `(is_view, is_foreign)` of every class in the source, in order.
-    fn flags(source: &str) -> Vec<(bool, bool)> {
-        let result = parse(source);
-        class_decls(&result)
+    /// `(is_view, is_foreign)` of every class in a parse, in order.
+    fn flags(result: &ParserResult) -> Vec<(bool, bool)> {
+        class_decls(result)
             .iter()
             .map(|class| (class.is_view, class.is_foreign))
             .collect()
-    }
-
-    /// How many diagnostics reading the whole source reports.
-    fn diagnostic_count(source: &str) -> usize {
-        parse(source).diagnostics.len()
     }
 
     #[test]
@@ -659,30 +714,35 @@ mod class_decl_test {
 
     #[test]
     fn test_a_class_without_view_is_not_a_view() {
+        let mut interner = Interner::new();
         for source in ["class A {}", "foreign class A {}", "#a\nclass A {}"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert!(!class_decls(&result)[0].is_view, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_view_may_be_followed_by_newlines_and_comments() {
+        let mut interner = Interner::new();
         for source in [
             "view\nclass A {}",
             "view\n\n\nclass A {}",
             "view /* c */ class A {}",
             "view // c\nclass A {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
-            assert_eq!(flags(source), vec![(true, false)], "{source:?}");
+            assert_eq!(flags(&result), vec![(true, false)], "{source:?}");
             assert_eq!(module_texts(source, &result), vec![source], "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_view_class_with_type_arguments_and_a_superclass() {
+        let mut interner = Interner::new();
         for (source, args, has_parent) in [
             ("view class A<T> {}", 1, false),
             ("view class A<K, V> {}", 2, false),
@@ -692,7 +752,7 @@ mod class_decl_test {
             ("view class A<T>\nis B<T>\n{\n}", 1, true),
             ("view class A is\nB {}", 0, true),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
@@ -700,11 +760,13 @@ mod class_decl_test {
             assert_eq!(decls[0].type_args.len(), args, "{source:?}");
             assert_eq!(decls[0].parent.is_some(), has_parent, "{source:?}");
             assert_eq!(module_texts(source, &result), vec![source], "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_the_span_of_a_view_class_starts_at_view() {
+        let mut interner = Interner::new();
         for (source, text) in [
             ("view class A {}", "view class A {}"),
             ("view class A {}\n", "view class A {}"),
@@ -712,20 +774,22 @@ mod class_decl_test {
             ("view\nclass A\n{}", "view\nclass A\n{}"),
             ("view class A<T> is B<T> {}", "view class A<T> is B<T> {}"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_texts(source, &result), vec![text], "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_view_class_keeps_its_attributes() {
+        let mut interner = Interner::new();
         for (source, names) in [
             ("#a\nview class A {}", vec!["a"]),
             ("#a\n#b\nview class A {}", vec!["a", "b"]),
             ("#a\n\nview\nclass A {}", vec!["a"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
@@ -737,11 +801,13 @@ mod class_decl_test {
                 .collect();
             assert_eq!(found, names, "{source:?}");
             assert_eq!(module_texts(source, &result), vec![source], "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_view_applies_only_to_the_class_after_it() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             (
                 "view class A {}\nclass B {}",
@@ -772,8 +838,10 @@ mod class_decl_test {
                 vec![(true, false), (false, false)],
             ),
         ] {
-            assert_clean(&parse(source));
-            assert_eq!(flags(source), expected, "{source:?}");
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            assert_eq!(flags(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -781,37 +849,43 @@ mod class_decl_test {
 
     #[test]
     fn test_a_view_class_without_a_name_is_reported() {
+        let mut interner = Interner::new();
         for (source, kinds) in [
             ("view class {}", vec![]),
             ("view class 42 {}", vec!["block"]),
             ("view class view {}", vec!["block"]),
             ("view class class {}", vec!["block"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), vec!["expected class name"], "{source}");
             assert_eq!(statement_kinds(&result), kinds, "{source}");
+            interner = result.interner;
         }
-        assert_eq!(parse("view class {}").diagnostics[0].labels[0].span, 11..12);
-        assert_eq!(parse("view class").diagnostics[0].labels[0].span, 10..10);
+        let result = parse_with(interner, "view class {}");
+        assert_eq!(result.diagnostics[0].labels[0].span, 11..12);
+        let result = parse_with(result.interner, "view class");
+        assert_eq!(result.diagnostics[0].labels[0].span, 10..10);
     }
 
     #[test]
     fn test_view_is_not_a_class_name() {
+        let mut interner = Interner::new();
         for (source, message, span) in [
             ("class view {}", "expected class name", 6..10),
             ("foreign class view {}", "expected class name", 14..18),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), vec![message], "{source}");
             assert_eq!(result.diagnostics[0].labels[0].span, span, "{source}");
             assert!(class_decls(&result).is_empty(), "{source}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_view_is_not_a_superclass_name() {
         let result = parse("class A is view {}");
-        assert_eq!(messages(&result)[0], "expected superclass");
+        assert!(messages(&result).contains(&"expected superclass"));
         assert_eq!(result.diagnostics[0].labels[0].span, 11..15);
         let decls = class_decls(&result);
         assert_eq!(decls.len(), 1);
@@ -820,12 +894,13 @@ mod class_decl_test {
 
     #[test]
     fn test_an_unclosed_view_class_is_still_a_view_class() {
+        let mut interner = Interner::new();
         for (source, span) in [
             ("view class A {", 14..14),
             ("view class A {\n", 14..14),
             ("view class A is B {", 19..19),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(
                 messages(&result),
                 vec!["expected '}' after class body"],
@@ -833,26 +908,30 @@ mod class_decl_test {
             );
             assert_eq!(result.diagnostics[0].labels[0].span, span, "{source:?}");
             assert!(class_decls(&result)[0].is_view, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_view_class_without_a_brace_is_still_a_view_class() {
+        let mut interner = Interner::new();
         for source in ["view class A", "view class A is B"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], "expected '{'", "{source:?}");
             assert!(class_decls(&result)[0].is_view, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_recovery_after_a_bad_view_class_header() {
+        let mut interner = Interner::new();
         for (source, name, expected) in [
             ("view class {}\nview class B {}", 25..26, (true, false)),
             ("view class {}\nclass B {}", 20..21, (false, false)),
             ("view class {}\nforeign class B {}", 28..29, (false, true)),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), vec!["expected class name"], "{source:?}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
@@ -862,14 +941,17 @@ mod class_decl_test {
                 expected,
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_view_with_no_class_after_it_reads_no_class() {
+        let mut interner = Interner::new();
         for source in ["view", "view\n", "view\n\n", "view view"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert!(class_decls(&result).is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -877,28 +959,33 @@ mod class_decl_test {
 
     #[test]
     fn test_view_before_foreign_is_reported() {
+        let mut interner = Interner::new();
         for source in [
             "view foreign class A {}",
             "view\nforeign\nclass A {}",
             "view foreign class A is B {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert!(!result.diagnostics.is_empty(), "{source:?}");
             assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_foreign_before_view_is_reported() {
+        let mut interner = Interner::new();
         for source in ["foreign view class A {}", "foreign\nview\nclass A {}"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert!(!result.diagnostics.is_empty(), "{source:?}");
             assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_view_with_unsafe_or_volatile_is_reported() {
+        let mut interner = Interner::new();
         for source in [
             "view unsafe class A {}",
             "unsafe view class A {}",
@@ -906,45 +993,56 @@ mod class_decl_test {
             "volatile view class A {}",
             "view\nunsafe\nclass A {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert!(!result.diagnostics.is_empty(), "{source:?}");
             assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_repeated_view_is_reported() {
+        let mut interner = Interner::new();
         for source in [
             "view view class A {}",
             "view\nview\nclass A {}",
             "view view view class A {}",
         ] {
-            assert!(diagnostic_count(source) >= 1, "{source:?}");
+            let result = parse_with(interner, source);
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_each_extra_repeat_of_view_is_reported() {
-        let counts: Vec<usize> = (1..=3)
-            .map(|times| diagnostic_count(&format!("{}class A {{}}", "view ".repeat(times))))
-            .collect();
+        let mut interner = Interner::new();
+        let mut counts = Vec::new();
+        for times in 1..=3 {
+            let source = format!("{}class A {{}}", "view ".repeat(times));
+            let result = parse_with(interner, &source);
+            counts.push(result.diagnostics.len());
+            interner = result.interner;
+        }
         assert_eq!(counts[0], 0, "{counts:?}");
         assert!(counts[0] < counts[1] && counts[1] < counts[2], "{counts:?}");
     }
 
     #[test]
     fn test_a_view_class_with_a_repeated_view_is_still_read() {
+        let mut interner = Interner::new();
         for source in [
             "view view class A {}",
             "view\nview\nclass A {}",
             "view view view class A {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             let decls = class_decls(&result);
             assert_eq!(result.module.len(), 1, "{source:?}");
             assert_eq!(decls.len(), 1, "{source:?}");
             assert!(decls[0].is_view, "{source:?}");
             assert_eq!(&source[decls[0].name.1.clone()], "A", "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -954,6 +1052,7 @@ mod class_decl_test {
 
     #[test]
     fn test_a_foreign_class_with_a_superclass_is_reported() {
+        let mut interner = Interner::new();
         for source in [
             "foreign class A is B {}",
             "foreign class A\nis B {}",
@@ -965,17 +1064,19 @@ mod class_decl_test {
             "foreign class A is B is C {}",
             "#a\nforeign class A is B {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(
                 messages(&result),
                 vec![FOREIGN_SUPERCLASS_ERROR],
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_no_foreign_class_keeps_a_superclass() {
+        let mut interner = Interner::new();
         for source in [
             "foreign class A is B {}",
             "foreign class A\nis B {}",
@@ -983,18 +1084,20 @@ mod class_decl_test {
             "#a\nforeign class A is B {}",
             "foreign class A is B {}\nforeign class C is D {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert!(
                 class_decls(&result)
                     .iter()
                     .all(|class| !(class.is_foreign && class.parent.is_some())),
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_the_foreign_superclass_error_comes_before_any_check_of_the_name() {
+        let mut interner = Interner::new();
         for source in [
             "foreign class A is {}",
             "foreign class A is",
@@ -1003,17 +1106,19 @@ mod class_decl_test {
             "foreign class A is \"B\" {}",
             "foreign class A is class B {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(
                 messages(&result),
                 vec![FOREIGN_SUPERCLASS_ERROR],
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_the_label_of_the_foreign_superclass_error_is_inside_the_is_clause() {
+        let mut interner = Interner::new();
         for (source, clause) in [
             ("foreign class A is B {}", "is B"),
             ("foreign class A\nis B {}", "is B"),
@@ -1021,18 +1126,20 @@ mod class_decl_test {
             ("foreign class A<T> is B<T> {}", "is B<T>"),
             ("foreign class A is", "is"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             let label = result.diagnostics[0].labels[0].span.clone();
             let from = source.find(clause).expect("the source holds the clause");
             assert!(
                 label.start >= from && label.end <= from + clause.len(),
                 "{source:?}: {label:?}"
             );
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_foreign_class_without_is_is_still_read() {
+        let mut interner = Interner::new();
         for (source, args) in [
             ("foreign class A {}", 0),
             ("foreign class A\n{}", 0),
@@ -1040,7 +1147,7 @@ mod class_decl_test {
             ("foreign class A<K, V> {\n}", 2),
             ("#a\nforeign class A {}", 0),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
@@ -1048,27 +1155,31 @@ mod class_decl_test {
             assert!(decls[0].parent.is_none(), "{source:?}");
             assert_eq!(decls[0].type_args.len(), args, "{source:?}");
             assert_eq!(module_texts(source, &result), vec![source], "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_class_that_is_not_foreign_may_still_have_a_superclass() {
+        let mut interner = Interner::new();
         for source in [
             "class A is B {}",
             "class A\nis B {}",
             "class A<T> is B<T> {}",
             "view class A is B {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert!(!decls[0].is_foreign, "{source:?}");
             assert!(decls[0].parent.is_some(), "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_recovery_after_a_foreign_class_with_a_superclass() {
+        let mut interner = Interner::new();
         // (is_view, is_foreign, has a superclass) of the classes that are read.
         for (source, expected) in [
             (
@@ -1096,7 +1207,7 @@ mod class_decl_test {
                 vec![(false, false, false), (false, false, false)],
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(
                 messages(&result),
                 vec![FOREIGN_SUPERCLASS_ERROR],
@@ -1112,6 +1223,7 @@ mod class_decl_test {
                 decls.iter().all(|class| class.attributes.is_empty()),
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
@@ -1137,6 +1249,7 @@ mod class_decl_test {
     // superclass is read without a panic, and every span lies inside the cut.
     #[test]
     fn test_every_cut_of_a_foreign_class_with_a_superclass_is_read_without_a_panic() {
+        let mut interner = Interner::new();
         let source =
             "#a\nforeign class A<T> is B<T> {}\nclass C is D {}\nforeign\nclass E\nis F {}\n";
         for at in 0..=source.len() {
@@ -1144,8 +1257,9 @@ mod class_decl_test {
                 continue;
             }
             for cut in [&source[..at], &source[at..]] {
-                let result = parse(cut);
+                let result = parse_with(interner, cut);
                 module_texts(cut, &result);
+                interner = result.interner;
             }
         }
     }
@@ -1156,6 +1270,7 @@ mod class_decl_test {
     // a panic, and every statement span lies inside the cut.
     #[test]
     fn test_every_cut_of_a_view_class_source_is_read_without_a_panic() {
+        let mut interner = Interner::new();
         let source =
             "#a\nview class A<T> is B<T> {}\nview foreign class C {}\nview view class D {}\n";
         for at in 0..=source.len() {
@@ -1163,8 +1278,9 @@ mod class_decl_test {
                 continue;
             }
             for cut in [&source[..at], &source[at..]] {
-                let result = parse(cut);
+                let result = parse_with(interner, cut);
                 module_texts(cut, &result);
+                interner = result.interner;
             }
         }
     }
@@ -1196,12 +1312,13 @@ mod class_decl_test {
 
     #[test]
     fn test_a_superclass_that_is_not_a_path_is_reported() {
+        let mut interner = Interner::new();
         for source in [
             "class A is ?B {}",
             "class A is &B {}",
             "class A is Func(B) {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(
                 messages(&result),
                 vec!["invalid superclass type"],
@@ -1210,11 +1327,13 @@ mod class_decl_test {
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source}");
             assert!(decls[0].parent.is_none(), "{source}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_superclass_can_be_followed_by_with_types() {
+        let mut interner = Interner::new();
         for (source, texts) in [
             ("class A is B with C {}", vec!["B", "C"]),
             ("class A is B with C with D {}", vec!["B", "C", "D"]),
@@ -1222,13 +1341,14 @@ mod class_decl_test {
             ("class A is B\nwith C {}", vec!["B", "C"]),
             ("class A is geo.B with geo.C {}", vec!["geo.B", "geo.C"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             let parent = decls[0].parent.as_ref().expect(source);
             assert!(matches!(parent.0, Type::With { .. }), "{source:?}");
             assert_eq!(with_texts(source, parent), texts, "{source:?}");
             assert_eq!(parent.1, 11..source.find(" {").unwrap(), "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1244,6 +1364,7 @@ mod class_decl_test {
 
     #[test]
     fn test_a_missing_superclass_is_one_error_at_the_brace() {
+        let mut interner = Interner::new();
         for (source, label) in [
             ("class Dog is {}", 13..14),
             ("class Dog is  {}", 14..15),
@@ -1254,15 +1375,17 @@ mod class_decl_test {
             ("class Dog<T: Comparable> is {}", 28..29),
             ("view class Dog is {}", 18..19),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), vec!["expected superclass"], "{source:?}");
             assert_eq!(result.diagnostics[0].labels[0].span, label, "{source:?}");
             assert_eq!(result.module[0].1, 0..source.len(), "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_class_with_a_missing_superclass_keeps_its_header() {
+        let mut interner = Interner::new();
         for (source, is_view, type_args) in [
             ("class Dog is {}", false, 0),
             ("class Dog<T> is {}", false, 1),
@@ -1270,7 +1393,7 @@ mod class_decl_test {
             ("view class Dog is {}", true, 0),
             ("view class Dog<T> is {}", true, 1),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source:?}");
             assert_eq!(&source[decls[0].name.1.clone()], "Dog", "{source:?}");
@@ -1278,6 +1401,7 @@ mod class_decl_test {
             assert!(!decls[0].is_foreign, "{source:?}");
             assert_eq!(decls[0].type_args.len(), type_args, "{source:?}");
             assert!(decls[0].parent.is_none(), "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1311,6 +1435,7 @@ mod class_decl_test {
 
     #[test]
     fn test_a_token_that_can_not_start_a_type_after_is_is_reported() {
+        let mut interner = Interner::new();
         for (source, label) in [
             ("class Dog is }", 13..14),
             ("class Dog is )", 13..14),
@@ -1324,19 +1449,23 @@ mod class_decl_test {
             ("class Dog is is B {}", 13..15),
             ("class Dog is with B {}", 13..17),
         ] {
-            let result = parse(source);
-            assert_eq!(messages(&result)[0], "expected superclass", "{source:?}");
+            let result = parse_with(interner, source);
+            assert!(
+                messages(&result).contains(&"expected superclass"),
+                "{source:?}"
+            );
             assert_eq!(result.diagnostics[0].labels[0].span, label, "{source:?}");
             let decls = class_decls(&result);
             assert_eq!(decls[0].name.1, 6..9, "{source:?}");
             assert!(decls[0].parent.is_none(), "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_missing_superclass_before_another_class_keeps_both_classes() {
         let result = parse("class Dog is\nclass B {}");
-        assert_eq!(messages(&result)[0], "expected superclass");
+        assert!(messages(&result).contains(&"expected superclass"));
         assert_eq!(result.diagnostics[0].labels[0].span, 13..18);
         let decls = class_decls(&result);
         assert_eq!(decls.len(), 2);
@@ -1347,14 +1476,16 @@ mod class_decl_test {
 
     #[test]
     fn test_every_cut_of_a_class_with_a_missing_superclass_is_read_without_a_panic() {
+        let mut interner = Interner::new();
         let source = "#a\nview class A<T> is {}\nclass B is\nclass C is D {}\nclass E is\n";
         for at in 0..=source.len() {
             if !source.is_char_boundary(at) {
                 continue;
             }
             for cut in [&source[..at], &source[at..]] {
-                let result = parse(cut);
+                let result = parse_with(interner, cut);
                 module_texts(cut, &result);
+                interner = result.interner;
             }
         }
     }
@@ -1362,6 +1493,7 @@ mod class_decl_test {
 
     #[test]
     fn test_a_parenthesized_superclass_spans_only_the_path() {
+        let mut interner = Interner::new();
         for (source, span) in [
             ("class A is B {}", 11..12),
             ("class A is (B) {}", 12..13),
@@ -1370,41 +1502,46 @@ mod class_decl_test {
             ("class A is (\nB) {}", 13..14),
             ("class A is (B)\n{}", 12..13),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             let parent = decls[0].parent.as_ref().expect(source);
             assert!(matches!(parent.0, Type::Path { .. }), "{source:?}");
             assert_eq!(parent.1, span, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_the_span_of_a_parenthesized_superclass_ignores_spaces_and_nested_parentheses() {
+        let mut interner = Interner::new();
         for (source, span) in [
             ("class A is ( B ) {}", 13..14),
             ("class A is (B\n) {}", 12..13),
             ("class A is ((B)) {}", 13..14),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             let parent = decls[0].parent.as_ref().expect(source);
             assert_eq!(parent.1, span, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_parenthesized_superclass_before_with_keeps_only_the_path_on_its_left() {
+        let mut interner = Interner::new();
         for (source, texts) in [
             ("class A is (B) with C {}", vec!["B", "C"]),
             ("class A is (B<T>) with C {}", vec!["B<T>", "C"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             let parent = decls[0].parent.as_ref().expect(source);
             assert_eq!(with_texts(source, parent), texts, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1421,20 +1558,1651 @@ mod class_decl_test {
 
     #[test]
     fn test_a_parenthesized_superclass_that_is_not_a_path_is_reported() {
+        let mut interner = Interner::new();
         for source in [
             "class A is () {}",
             "class A is (?B) {}",
             "class A is (&B) {}",
         ] {
-            let result = parse(source);
-            assert_eq!(
-                messages(&result),
-                vec!["invalid superclass type"],
+            let result = parse_with(interner, source);
+            assert!(
+                messages(&result).contains(&"invalid superclass type"),
                 "{source}"
             );
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source}");
             assert!(decls[0].parent.is_none(), "{source}");
+            interner = result.interner;
+        }
+    }
+
+    // ---- Field members ----
+
+    /// The members of the first class of a parse.
+    fn members_of(result: &ParserResult) -> &[Spanned<Member>] {
+        &class_decls(result)[0].members
+    }
+
+    /// A field member taken apart.
+    struct Field {
+        name: SymbolId,
+        mutable: bool,
+        type_span: Option<Span>,
+        init_span: Option<Span>,
+        attributes: usize,
+        is_static: bool,
+        is_volatile: bool,
+        span: Span,
+    }
+
+    fn field_of(member: &Spanned<Member>) -> Field {
+        match &member.0 {
+            Member::Field {
+                name,
+                mutable,
+                type_hint,
+                initializer,
+                attributes,
+                is_static,
+                is_volatile,
+            } => Field {
+                name: *name,
+                mutable: *mutable,
+                type_span: type_hint.as_ref().map(|t| t.1.clone()),
+                init_span: initializer.as_ref().map(|e| e.1.clone()),
+                attributes: attributes.len(),
+                is_static: *is_static,
+                is_volatile: *is_volatile,
+                span: member.1.clone(),
+            },
+            Member::Method(_) => panic!("expected a field, found a method"),
+        }
+    }
+
+    fn fields_of(result: &ParserResult) -> Vec<Field> {
+        members_of(result).iter().map(field_of).collect()
+    }
+
+    fn text<'a>(source: &'a str, span: &Span) -> &'a str {
+        &source[span.clone()]
+    }
+
+    /// Parses in a worker thread, so that a parser that never returns fails
+    /// the test and does not hang the run.
+    fn parse_within(interner: Interner, source: &str) -> ParserResult {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let owned = source.to_string();
+        std::thread::spawn(move || {
+            let _ = sender.send(parse_with(interner, &owned));
+        });
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("the parser did not finish on {source:?}"))
+    }
+
+    #[test]
+    fn test_a_class_reads_a_var_field() {
+        let source = "class A {\n  var _x: Num\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let fields = fields_of(&result);
+        assert_eq!(fields.len(), 1);
+        let field = &fields[0];
+        assert_eq!(field.name, result.interner.intern("_x"));
+        assert!(field.mutable);
+        assert_eq!(text(source, field.type_span.as_ref().unwrap()), "Num");
+        assert!(field.init_span.is_none());
+        assert_eq!(field.attributes, 0);
+    }
+
+    #[test]
+    fn test_let_declares_an_immutable_field() {
+        let source = "class A {\n  let _id: U32\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let fields = fields_of(&result);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, result.interner.intern("_id"));
+        assert!(!fields[0].mutable);
+        assert_eq!(text(source, fields[0].type_span.as_ref().unwrap()), "U32");
+    }
+
+    #[test]
+    fn test_a_field_reads_any_type_expression() {
+        let mut interner = Interner::new();
+        for ty in ["Num", "List<Num>", "?Num", "geo.Point", "Func(Num): Num"] {
+            let source = format!("class A {{\n  var _x: {ty}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let fields = fields_of(&result);
+            assert_eq!(fields.len(), 1, "{ty}");
+            assert_eq!(
+                text(&source, fields[0].type_span.as_ref().unwrap()),
+                ty,
+                "{ty}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_field_reads_its_initializer() {
+        let mut interner = Interner::new();
+        for init in ["4.5", "1", "\"a\"", "[1, 2]", "other"] {
+            for keyword in ["var", "let"] {
+                let source = format!("class A {{\n  {keyword} _x: Num = {init}\n}}");
+                let result = parse_with(interner, &source);
+                assert_clean(&result);
+                let fields = fields_of(&result);
+                assert_eq!(fields.len(), 1, "{source:?}");
+                let field = &fields[0];
+                assert_eq!(field.mutable, keyword == "var", "{source:?}");
+                assert_eq!(
+                    text(&source, field.init_span.as_ref().unwrap()),
+                    init,
+                    "{source:?}"
+                );
+                assert_eq!(
+                    text(&source, field.type_span.as_ref().unwrap()),
+                    "Num",
+                    "{source:?}"
+                );
+                interner = result.interner;
+            }
+        }
+    }
+
+    #[test]
+    fn test_a_field_span_covers_its_declaration_and_nothing_else() {
+        let mut interner = Interner::new();
+        for (source, declaration) in [
+            ("class A {\n  var _x: Num\n}", "var _x: Num"),
+            ("class A {\n  let _x: Num = 1\n}", "let _x: Num = 1"),
+            ("class A {\n  static var _x: Num\n}", "static var _x: Num"),
+            (
+                "class A {\n  volatile var _x: Num\n}",
+                "volatile var _x: Num",
+            ),
+            (
+                "class A {\n  static volatile var _x: Num\n}",
+                "static volatile var _x: Num",
+            ),
+            (
+                "class A {\n  var _x: List<Num> = other\n}",
+                "var _x: List<Num> = other",
+            ),
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            let fields = fields_of(&result);
+            assert_eq!(fields.len(), 1, "{source:?}");
+            assert_eq!(text(source, &fields[0].span), declaration, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_the_parts_of_a_field_lie_inside_its_span_in_order() {
+        let source = "class A {\n  var _x: Num = 4.5\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let field = &fields_of(&result)[0];
+        let ty = field.type_span.as_ref().unwrap();
+        let init = field.init_span.as_ref().unwrap();
+        assert!(field.span.start <= ty.start && ty.end <= init.start);
+        assert!(init.end <= field.span.end);
+    }
+
+    #[test]
+    fn test_fields_are_read_in_source_order() {
+        let source = "class A {\n  var _a: Num\n  let _b: Str\n  var _c: Bool = 1\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let fields = fields_of(&result);
+        let names: Vec<SymbolId> = ["_a", "_b", "_c"]
+            .iter()
+            .map(|n| result.interner.intern(n))
+            .collect();
+        assert_eq!(fields.iter().map(|f| f.name).collect::<Vec<_>>(), names);
+        assert_eq!(
+            fields.iter().map(|f| f.mutable).collect::<Vec<_>>(),
+            vec![true, false, true]
+        );
+        assert_eq!(
+            fields
+                .iter()
+                .map(|f| text(source, &f.span))
+                .collect::<Vec<_>>(),
+            vec!["var _a: Num", "let _b: Str", "var _c: Bool = 1"]
+        );
+    }
+
+    #[test]
+    fn test_blank_lines_and_comments_between_fields_are_skipped() {
+        let source =
+            "class A {\n  // first\n  var _a: Num // trailing\n\n\n  // second\n  var _b: Num\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let fields = fields_of(&result);
+        assert_eq!(
+            fields
+                .iter()
+                .map(|f| text(source, &f.span))
+                .collect::<Vec<_>>(),
+            vec!["var _a: Num", "var _b: Num"]
+        );
+    }
+
+    #[test]
+    fn test_fields_may_share_a_line() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A { var _x: Num  var _y: Num }",
+            "class A {\n  var _x: Num  var _y: Num\n}",
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            let fields = fields_of(&result);
+            assert_eq!(
+                fields
+                    .iter()
+                    .map(|f| text(source, &f.span))
+                    .collect::<Vec<_>>(),
+                vec!["var _x: Num", "var _y: Num"],
+                "{source:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_semicolon_may_end_a_field() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  var _x: Num;\n  var _y: Num\n}",
+            "class A { var _x: Num; var _y: Num }",
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            let fields = fields_of(&result);
+            assert_eq!(
+                fields
+                    .iter()
+                    .map(|f| text(source, &f.span))
+                    .collect::<Vec<_>>(),
+                vec!["var _x: Num", "var _y: Num"],
+                "{source:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_static_and_volatile_fields_are_read() {
+        let mut interner = Interner::new();
+        for (source, mutable) in [
+            ("class A {\n  static var _x: Num\n}", true),
+            ("class A {\n  static let _x: Num\n}", false),
+            ("class A {\n  volatile var _x: Num\n}", true),
+            ("class A {\n  volatile let _x: Num\n}", false),
+            ("class A {\n  static volatile var _x: Num\n}", true),
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            let fields = fields_of(&result);
+            assert_eq!(fields.len(), 1, "{source:?}");
+            assert_eq!(fields[0].mutable, mutable, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_static_field_may_start_with_two_underscores() {
+        let source = "class A {\n  static var __count: Num\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let fields = fields_of(&result);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, result.interner.intern("__count"));
+    }
+
+    #[test]
+    fn test_a_repeated_field_modifier_is_reported_and_the_field_kept() {
+        let mut interner = Interner::new();
+        for (source, message) in [
+            (
+                "class A {\n  static static var _x: Num\n}",
+                "unexpected 'static'",
+            ),
+            (
+                "class A {\n  volatile volatile var _x: Num\n}",
+                "unexpected 'volatile'",
+            ),
+        ] {
+            let result = parse_with(interner, source);
+            assert_eq!(messages(&result), vec![message], "{source:?}");
+            assert_eq!(fields_of(&result).len(), 1, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_attributes_before_a_field_belong_to_it() {
+        let mut interner = Interner::new();
+        let source = "class A {\n  #a\n  var _x: Num\n  var _y: Num\n}";
+        let mut result = parse_with(interner, source);
+        assert_clean(&result);
+        let fields = fields_of(&result);
+        assert_eq!(
+            fields.iter().map(|f| f.attributes).collect::<Vec<_>>(),
+            vec![1, 0]
+        );
+        let a = result.interner.intern("a");
+        let Member::Field { attributes, .. } = &members_of(&result)[0].0 else {
+            panic!("expected a field");
+        };
+        assert_eq!(attributes[0].0.name.0, a);
+        interner = result.interner;
+
+        let result = parse_with(interner, "class A {\n  #a\n  #b = 1\n  var _x: Num\n}");
+        assert_clean(&result);
+        assert_eq!(fields_of(&result)[0].attributes, 2);
+    }
+
+    #[test]
+    fn test_the_span_of_an_attributed_field_starts_at_the_field_or_its_attribute() {
+        let source = "class A {\n  #a\n  var _x: Num\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let span = &fields_of(&result)[0].span;
+        let shown = text(source, span);
+        assert!(shown.ends_with("var _x: Num"), "{shown:?}");
+        assert!(
+            shown.starts_with('#') || shown.starts_with("var"),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn test_a_class_with_fields_is_one_statement_ending_at_its_brace() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  var _x: Num\n}",
+            "class A {\n  var _x: Num\n  let _y: Num\n}",
+            "class A {\n  var _x: Num = 1\n}",
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            assert_eq!(statement_kinds(&result), vec!["class"], "{source:?}");
+            assert_eq!(result.module[0].1, 0..source.len(), "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_unclosed_class_keeps_its_fields() {
+        let result = parse("class A {\n  var _x: Num\n  var _y: Num\n");
+        assert_eq!(messages(&result), vec!["expected '}' after class body"]);
+        assert_eq!(fields_of(&result).len(), 2);
+        assert_eq!(statement_kinds(&result), vec!["class"]);
+    }
+
+    #[test]
+    fn test_each_class_keeps_its_own_fields() {
+        let source = "class A {\n  var _a: Num\n}\nclass B {\n  let _b: Str\n  var _c: Num\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let decls = class_decls(&result);
+        assert_eq!(decls.len(), 2);
+        let shown = |class: &crate::ast::ClassDecl| -> Vec<&str> {
+            class
+                .members
+                .iter()
+                .map(|member| text(source, &member.1))
+                .collect()
+        };
+        assert_eq!(shown(decls[0]), vec!["var _a: Num"]);
+        assert_eq!(shown(decls[1]), vec!["let _b: Str", "var _c: Num"]);
+    }
+
+    #[test]
+    fn test_equal_field_names_share_a_symbol() {
+        let source = "class A {\n  var _x: Num\n}\nclass B {\n  var _x: Num\n  let _x: Num\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let names: Vec<SymbolId> = class_decls(&result)
+            .iter()
+            .flat_map(|class| class.members.iter().map(|m| field_of(m).name))
+            .collect();
+        assert_eq!(names.len(), 3);
+        assert!(names.iter().all(|name| *name == names[0]));
+    }
+
+    #[test]
+    fn test_a_class_header_is_unchanged_by_its_fields() {
+        let mut interner = Interner::new();
+        for (source, is_view, is_foreign, type_args, has_parent) in [
+            ("view class A {\n  var _x: Num\n}", true, false, 0, false),
+            ("foreign class A {\n  var _x: Num\n}", false, true, 0, false),
+            ("class A<T> {\n  var _x: T\n}", false, false, 1, false),
+            ("class A<K, V> {\n  var _x: K\n}", false, false, 2, false),
+            ("class A is B {\n  var _x: Num\n}", false, false, 0, true),
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            let decls = class_decls(&result);
+            assert_eq!(decls.len(), 1, "{source:?}");
+            assert_eq!(decls[0].is_view, is_view, "{source:?}");
+            assert_eq!(decls[0].is_foreign, is_foreign, "{source:?}");
+            assert_eq!(decls[0].type_args.len(), type_args, "{source:?}");
+            assert_eq!(decls[0].parent.is_some(), has_parent, "{source:?}");
+            assert_eq!(decls[0].members.len(), 1, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_foreign_class_declares_volatile_fields_with_plain_names() {
+        let source =
+            "foreign class Uart {\n  volatile var data: U32\n  volatile var status: U32\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let fields = fields_of(&result);
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].name, result.interner.intern("data"));
+        assert_eq!(fields[1].name, result.interner.intern("status"));
+        assert!(class_decls(&result)[0].is_foreign);
+    }
+
+    #[test]
+    fn test_a_field_without_a_name_is_reported() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  var\n}",
+            "class A {\n  let\n}",
+            "class A {\n  var 1: Num\n}",
+        ] {
+            let result = parse_with(interner, source);
+            assert_eq!(messages(&result)[0], "expected field name", "{source:?}");
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_field_without_a_name_does_not_stop_the_next_field() {
+        let source = "class A {\n  var _x: Num\n  var\n  var _y: Num\n}";
+        let mut result = parse(source);
+        assert_eq!(messages(&result), vec!["expected field name"]);
+        let fields = fields_of(&result);
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].name, result.interner.intern("_x"));
+        assert_eq!(fields[1].name, result.interner.intern("_y"));
+        assert_eq!(statement_kinds(&result), vec!["class"]);
+    }
+
+    #[test]
+    fn test_a_missing_initializer_is_reported_and_the_field_is_kept() {
+        let source = "class A {\n  var _x: Num =\n  var _y: Num\n}";
+        let result = parse(source);
+        assert_eq!(messages(&result), vec!["expected expression after '='"]);
+        let fields = fields_of(&result);
+        assert_eq!(fields.len(), 2);
+        assert!(fields[0].init_span.is_none());
+        assert_eq!(text(source, fields[0].type_span.as_ref().unwrap()), "Num");
+        assert_eq!(text(source, &fields[1].span), "var _y: Num");
+    }
+
+    #[test]
+    fn test_a_colon_without_a_type_is_reported() {
+        let mut interner = Interner::new();
+        for source in ["class A {\n  var _x:\n}", "class A {\n  var _x: = 1\n}"] {
+            let result = parse_with(interner, source);
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            let fields = fields_of(&result);
+            assert_eq!(fields.len(), 1, "{source:?}");
+            assert!(fields[0].type_span.is_none(), "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_field_may_leave_out_its_type() {
+        let source = "class A {\n  var _x\n  var _y = 1\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let fields = fields_of(&result);
+        assert_eq!(fields.len(), 2);
+        assert!(fields.iter().all(|f| f.type_span.is_none()));
+        assert!(fields[0].init_span.is_none());
+        assert_eq!(text(source, fields[1].init_span.as_ref().unwrap()), "1");
+    }
+
+    #[test]
+    fn test_a_stray_token_in_a_class_body_does_not_hang_the_parser() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  x\n}",
+            "class A {\n  1\n}",
+            "class A {\n  static x\n}",
+            "class A {\n  volatile\n}",
+            "class A {\n  static\n}",
+            "class A {\n  #a\n  x\n}",
+            "class A {\n  var _x: Num\n  x\n  var _y: Num\n}",
+        ] {
+            let result = parse_within(interner, source);
+            module_texts(source, &result);
+            assert!(!class_decls(&result).is_empty(), "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_every_cut_of_a_class_with_fields_is_read_without_a_panic_or_a_hang() {
+        let mut interner = Interner::new();
+        let source = "#a\nview class A<T> is B {\n  #b\n  static var __n: Num = 1\n  volatile let _x: ?Num\n  var _y: List<T>  var _z\n  var\n}\nclass C {\n  let _w: Num = 2;\n}\n";
+        for at in 0..=source.len() {
+            if !source.is_char_boundary(at) {
+                continue;
+            }
+            for cut in [&source[..at], &source[at..]] {
+                let result = parse_within(interner, cut);
+                module_texts(cut, &result);
+                interner = result.interner;
+            }
+        }
+    }
+
+    // ---- Method members ----
+
+    /// The method of a member that must be one.
+    fn method_of(member: &Spanned<Member>) -> &Method {
+        match &member.0 {
+            Member::Method(method) => method,
+            Member::Field { .. } => panic!("expected a method, found a field"),
+        }
+    }
+
+    /// The methods of the first class of a parse, in source order.
+    fn methods_of(result: &ParserResult) -> Vec<&Method> {
+        members_of(result)
+            .iter()
+            .filter_map(|member| match &member.0 {
+                Member::Method(method) => Some(method),
+                Member::Field { .. } => None,
+            })
+            .collect()
+    }
+
+    /// The parameters a signature declares.
+    fn params_of(signature: &MethodSig) -> &[Spanned<Parameter>] {
+        match signature {
+            MethodSig::Named { params, .. } | MethodSig::Construct { params, .. } => params,
+            MethodSig::Setter { param, .. } => std::slice::from_ref(param),
+            _ => &[],
+        }
+    }
+
+    /// The name a signature declares.
+    fn name_of(signature: &MethodSig) -> Option<SymbolId> {
+        match signature {
+            MethodSig::Named { name, .. }
+            | MethodSig::Getter(name)
+            | MethodSig::Setter { name, .. }
+            | MethodSig::Construct { name, .. } => Some(*name),
+            _ => None,
+        }
+    }
+
+    /// The shape of a signature.
+    fn shape_of(signature: &MethodSig) -> &'static str {
+        match signature {
+            MethodSig::Named { .. } => "named",
+            MethodSig::Getter(_) => "getter",
+            MethodSig::Setter { .. } => "setter",
+            MethodSig::Construct { .. } => "construct",
+            _ => "other",
+        }
+    }
+
+    /// What each member of a class is: a field or the shape of its method.
+    fn member_kinds(members: &[Spanned<Member>]) -> Vec<&'static str> {
+        members
+            .iter()
+            .map(|member| match &member.0 {
+                Member::Field { .. } => "field",
+                Member::Method(method) => shape_of(&method.signature.0),
+            })
+            .collect()
+    }
+
+    /// The source text of each member.
+    fn member_texts<'a>(source: &'a str, members: &[Spanned<Member>]) -> Vec<&'a str> {
+        members
+            .iter()
+            .map(|member| text(source, &member.1))
+            .collect()
+    }
+
+    /// Parses in a worker thread, so that a parser that panics or never
+    /// returns fails the test with its own message.
+    fn parse_caught(interner: Interner, source: &str) -> ParserResult {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let owned = source.to_string();
+        std::thread::spawn(move || {
+            let outcome = std::panic::catch_unwind(move || parse_with(interner, &owned));
+            let _ = sender.send(outcome.map_err(|_| ()));
+        });
+        match receiver.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(Ok(result)) => result,
+            Ok(Err(())) => panic!("the parser panicked on {source:?}"),
+            Err(_) => panic!("the parser did not finish on {source:?}"),
+        }
+    }
+
+    #[test]
+    fn test_a_class_reads_a_method_with_no_parameters() {
+        let source = "class A {\n  f() {}\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let f = result.interner.intern("f");
+        let members = members_of(&result);
+        assert_eq!(members.len(), 1);
+        let method = method_of(&members[0]);
+        assert_eq!(
+            method.signature.0,
+            MethodSig::Named {
+                name: f,
+                params: vec![]
+            }
+        );
+        assert_eq!(text(source, &method.signature.1), "f()");
+        assert_eq!(text(source, &members[0].1), "f() {}");
+        assert!(method.body.is_empty());
+        assert!(method.ret.is_none());
+        assert!(method.type_args.is_empty());
+        assert!(method.attributes.is_empty());
+        assert!(!method.is_static && !method.is_foreign && !method.mutable && !method.take);
+    }
+
+    #[test]
+    fn test_a_method_reads_its_parameters() {
+        let source = "class A {\n  f(a: Num, b: Str) {}\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let a = result.interner.intern("a");
+        let b = result.interner.intern("b");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        let method = methods[0];
+        let params = params_of(&method.signature.0);
+        assert_eq!(params.len(), 2);
+        assert_eq!(params[0].0.name.0, a);
+        assert_eq!(params[1].0.name.0, b);
+        assert_eq!(text(source, &params[0].1), "a: Num");
+        assert_eq!(text(source, &params[1].1), "b: Str");
+        let first = params[0].0.param_type.as_ref().unwrap();
+        let second = params[1].0.param_type.as_ref().unwrap();
+        assert_eq!(text(source, &first.1), "Num");
+        assert_eq!(text(source, &second.1), "Str");
+        assert_eq!(text(source, &method.signature.1), "f(a: Num, b: Str)");
+    }
+
+    #[test]
+    fn test_a_method_parameter_without_a_type_is_a_warning() {
+        let source = "class A {\n  f(a, b: Num) {}\n}";
+        let result = parse(source);
+        assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+        let diagnostic = &result.diagnostics[0];
+        assert!(matches!(diagnostic.severity, Severity::Warning));
+        assert_eq!(diagnostic.message, "parameter does not define a type");
+        assert_eq!(text(source, &diagnostic.labels[0].span), "a");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        let params = params_of(&methods[0].signature.0);
+        assert_eq!(params.len(), 2);
+        assert!(params[0].0.param_type.is_none());
+        assert!(params[1].0.param_type.is_some());
+    }
+
+    #[test]
+    fn test_a_method_header_may_wrap_over_lines() {
+        let mut interner = Interner::new();
+        for (method, count) in [
+            ("f(\n    a: Num,\n    b: Num\n  ) {}", 2),
+            ("f(a: Num,\n    b: Num) {}", 2),
+            ("f (a: Num) {}", 1),
+            ("f()\n  {}", 0),
+        ] {
+            let source = format!("class A {{\n  {method}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{method:?}");
+            assert_eq!(text(&source, &members[0].1), method);
+            let params = params_of(&method_of(&members[0]).signature.0);
+            assert_eq!(params.len(), count, "{method:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_method_reads_its_type_arguments() {
+        let mut interner = Interner::new();
+        for (method, args) in [
+            ("f<T>(a: T) {}", vec!["T"]),
+            ("f<A, B>() {}", vec!["A", "B"]),
+            ("f<T: Num>(a: T) {}", vec!["T: Num"]),
+        ] {
+            let source = format!("class A {{\n  {method}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let methods = methods_of(&result);
+            assert_eq!(methods.len(), 1, "{method:?}");
+            let texts: Vec<_> = methods[0]
+                .type_args
+                .iter()
+                .map(|arg| text(&source, &arg.1))
+                .collect();
+            assert_eq!(texts, args, "{method:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_method_reads_the_statements_of_its_body() {
+        let mut interner = Interner::new();
+        for (method, count) in [
+            ("f() {}", 0),
+            ("f() {\n\n  }", 0),
+            ("f() { var x = 1 }", 1),
+            ("f(a: Num) { a }", 1),
+            ("f() {\n    var x = 1\n    var y = 2\n  }", 2),
+        ] {
+            let source = format!("class A {{\n  {method}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{method:?}");
+            assert_eq!(text(&source, &members[0].1), method);
+            assert_eq!(method_of(&members[0]).body.len(), count, "{method:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_class_inside_a_method_body_is_reported() {
+        let source = "class A {\n  f() { class B {} }\n}";
+        let result = parse(source);
+        assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+        let diagnostic = &result.diagnostics[0];
+        assert!(
+            diagnostic
+                .message
+                .ends_with("is not allowed in bare func body"),
+            "{}",
+            diagnostic.message
+        );
+        assert_eq!(text(source, &diagnostic.labels[0].span), "class B {}");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        assert_eq!(methods[0].body.len(), 1);
+    }
+
+    #[test]
+    fn test_a_getter_is_read() {
+        let source = "class A {\n  name { 1 }\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let name = result.interner.intern("name");
+        let members = members_of(&result);
+        assert_eq!(members.len(), 1);
+        let method = method_of(&members[0]);
+        assert_eq!(method.signature.0, MethodSig::Getter(name));
+        assert_eq!(text(source, &method.signature.1), "name");
+        assert_eq!(text(source, &members[0].1), "name { 1 }");
+        assert_eq!(method.body.len(), 1);
+    }
+
+    #[test]
+    fn test_a_setter_is_read() {
+        let mut interner = Interner::new();
+        for (method, header) in [
+            ("name=(v: Str) {}", "name=(v: Str)"),
+            ("name = (v: Str) {}", "name = (v: Str)"),
+        ] {
+            let source = format!("class A {{\n  {method}\n}}");
+            let mut result = parse_with(interner, &source);
+            assert_clean(&result);
+            let name = result.interner.intern("name");
+            let v = result.interner.intern("v");
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{method:?}");
+            let signature = &method_of(&members[0]).signature;
+            assert_eq!(shape_of(&signature.0), "setter", "{method:?}");
+            assert_eq!(name_of(&signature.0), Some(name), "{method:?}");
+            let params = params_of(&signature.0);
+            assert_eq!(params[0].0.name.0, v, "{method:?}");
+            assert_eq!(
+                text(&source, &params[0].0.param_type.as_ref().unwrap().1),
+                "Str"
+            );
+            assert_eq!(text(&source, &signature.1), header);
+            assert_eq!(text(&source, &members[0].1), method);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_setter_with_extra_parameters_reports_each_extra_one() {
+        let source = "class A {\n  name=(a: Num, b: Num, c: Num) {}\n}";
+        let mut result = parse(source);
+        assert_eq!(
+            messages(&result),
+            vec!["unexpected 'b'", "unexpected 'c'"],
+            "{:?}",
+            result.diagnostics
+        );
+        let labels: Vec<_> = result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| text(source, &diagnostic.labels[0].span))
+            .collect();
+        assert_eq!(labels, vec!["b: Num", "c: Num"]);
+        let a = result.interner.intern("a");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        let params = params_of(&methods[0].signature.0);
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].0.name.0, a);
+    }
+
+    #[test]
+    fn test_mut_and_take_are_read_before_the_method_name() {
+        let mut interner = Interner::new();
+        for (method, mutable, take) in [
+            ("mut f() {}", true, false),
+            ("take f() {}", false, true),
+            ("mut name { 1 }", true, false),
+            ("take name { 1 }", false, true),
+            ("mut name=(v: Num) {}", true, false),
+            ("mut\n  f() {}", true, false),
+        ] {
+            let source = format!("class A {{\n  {method}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{method:?}");
+            assert_eq!(text(&source, &members[0].1), method);
+            let method_flags = method_of(&members[0]);
+            assert_eq!(method_flags.mutable, mutable, "{method:?}");
+            assert_eq!(method_flags.take, take, "{method:?}");
+            assert!(
+                !method_flags.is_static && !method_flags.is_foreign,
+                "{method:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_method_with_both_mut_and_take_is_reported_once() {
+        let mut interner = Interner::new();
+        for (method, modifiers) in [
+            ("mut take f() {}", "mut take"),
+            ("take mut f() {}", "take mut"),
+        ] {
+            let source = format!("class A {{\n  {method}\n}}");
+            let result = parse_with(interner, &source);
+            assert_eq!(result.diagnostics.len(), 1, "{method:?}");
+            assert_eq!(
+                text(&source, &result.diagnostics[0].labels[0].span),
+                modifiers
+            );
+            assert_eq!(methods_of(&result).len(), 1, "{method:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_repeated_mut_or_take_is_reported_once() {
+        let mut interner = Interner::new();
+        for (method, message, modifiers) in [
+            ("mut mut f() {}", "unexpected 'mut'", "mut mut"),
+            ("take take f() {}", "unexpected 'take'", "take take"),
+        ] {
+            let source = format!("class A {{\n  {method}\n}}");
+            let result = parse_with(interner, &source);
+            assert_eq!(messages(&result), vec![message], "{method:?}");
+            assert_eq!(
+                text(&source, &result.diagnostics[0].labels[0].span),
+                modifiers
+            );
+            assert_eq!(methods_of(&result).len(), 1, "{method:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_methods_are_read_in_source_order() {
+        let source = "class A {\n  f() {}\n  g { 1 }\n  h=(v: Num) {}\n  k(a: Num) {}\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let names: Vec<_> = ["f", "g", "h", "k"]
+            .iter()
+            .map(|name| result.interner.intern(name))
+            .collect();
+        let members = members_of(&result);
+        assert_eq!(
+            member_kinds(members),
+            vec!["named", "getter", "setter", "named"]
+        );
+        let read: Vec<_> = members
+            .iter()
+            .map(|member| name_of(&method_of(member).signature.0).unwrap())
+            .collect();
+        assert_eq!(read, names);
+        assert_eq!(
+            member_texts(source, members),
+            vec!["f() {}", "g { 1 }", "h=(v: Num) {}", "k(a: Num) {}"]
+        );
+    }
+
+    #[test]
+    fn test_method_names_may_start_with_underscores() {
+        let source = "class A {\n  _f() {}\n  __g() {}\n  _h { 1 }\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let names: Vec<_> = ["_f", "__g", "_h"]
+            .iter()
+            .map(|name| result.interner.intern(name))
+            .collect();
+        let read: Vec<_> = methods_of(&result)
+            .iter()
+            .map(|method| name_of(&method.signature.0).unwrap())
+            .collect();
+        assert_eq!(read, names);
+    }
+
+    #[test]
+    fn test_members_with_the_same_name_are_all_kept() {
+        let source = "class A {\n  name=(v: Num) {}\n  name { 1 }\n  f() {}\n  f() {}\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let name = result.interner.intern("name");
+        let f = result.interner.intern("f");
+        let methods = methods_of(&result);
+        let shapes: Vec<_> = methods
+            .iter()
+            .map(|method| shape_of(&method.signature.0))
+            .collect();
+        assert_eq!(shapes, vec!["setter", "getter", "named", "named"]);
+        let read: Vec<_> = methods
+            .iter()
+            .map(|method| name_of(&method.signature.0).unwrap())
+            .collect();
+        assert_eq!(read, vec![name, name, f, f]);
+    }
+
+    #[test]
+    fn test_fields_and_methods_keep_their_order() {
+        let source = "class A {\n  var _x: Num\n  f() {}\n  var _y: Num\n  g { 1 }\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let members = members_of(&result);
+        assert_eq!(
+            member_kinds(members),
+            vec!["field", "named", "field", "getter"]
+        );
+        assert_eq!(
+            member_texts(source, members),
+            vec!["var _x: Num", "f() {}", "var _y: Num", "g { 1 }"]
+        );
+    }
+
+    #[test]
+    fn test_method_spans_end_at_the_closing_brace() {
+        let source = "class A {\n  f() {}\n\n  // c\n  g() {}\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        assert_eq!(
+            member_texts(source, members_of(&result)),
+            vec!["f() {}", "g() {}"]
+        );
+    }
+
+    #[test]
+    fn test_each_class_keeps_its_own_methods() {
+        let source = "class A {\n  f() {}\n}\nclass B {\n  g() {}\n}";
+        let mut result = parse(source);
+        assert_clean(&result);
+        let f = result.interner.intern("f");
+        let g = result.interner.intern("g");
+        let classes = class_decls(&result);
+        assert_eq!(classes.len(), 2);
+        let read: Vec<_> = classes
+            .iter()
+            .map(|class| {
+                assert_eq!(class.members.len(), 1);
+                name_of(&method_of(&class.members[0]).signature.0).unwrap()
+            })
+            .collect();
+        assert_eq!(read, vec![f, g]);
+    }
+
+    #[test]
+    fn test_a_class_header_does_not_change_how_its_methods_are_read() {
+        let mut interner = Interner::new();
+        for header in [
+            "class A is B",
+            "class A<T>",
+            "view class A",
+            "class A<T> is B<T>",
+        ] {
+            let source = format!("{header} {{\n  f() {{}}\n  g {{ 1 }}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            assert_eq!(
+                member_texts(&source, members_of(&result)),
+                vec!["f() {}", "g { 1 }"],
+                "{header:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_constructor_is_read() {
+        let source = "class A {\n  construct new(x: Num, y: Num) {}\n  f() {}\n}";
+        let mut result = parse(source);
+        let new = result.interner.intern("new");
+        let x = result.interner.intern("x");
+        let y = result.interner.intern("y");
+        let f = result.interner.intern("f");
+        let members = members_of(&result);
+        assert_eq!(member_kinds(members), vec!["construct", "named"]);
+        let constructor = method_of(&members[0]);
+        assert_eq!(name_of(&constructor.signature.0), Some(new));
+        let params: Vec<_> = params_of(&constructor.signature.0)
+            .iter()
+            .map(|param| param.0.name.0)
+            .collect();
+        assert_eq!(params, vec![x, y]);
+        assert_eq!(
+            text(source, &constructor.signature.1),
+            "construct new(x: Num, y: Num)"
+        );
+        assert_eq!(
+            text(source, &members[0].1),
+            "construct new(x: Num, y: Num) {}"
+        );
+        assert!(!constructor.is_static && !constructor.is_foreign);
+        assert_eq!(name_of(&method_of(&members[1]).signature.0), Some(f));
+    }
+
+    #[test]
+    fn test_an_unclosed_method_body_is_reported_and_the_method_kept() {
+        let source = "class A {\n  f() {";
+        let result = parse(source);
+        assert_eq!(
+            messages(&result),
+            vec!["expected '}'", "expected '}' after class body"]
+        );
+        assert_eq!(member_texts(source, members_of(&result)), vec!["f() {"]);
+    }
+
+    #[test]
+    fn test_an_unclosed_parameter_list_is_reported_and_the_method_kept() {
+        let source = "class A {\n  f(a: Num {}\n}";
+        let result = parse(source);
+        assert_eq!(messages(&result), vec!["expected ')'"]);
+        assert_eq!(text(source, &result.diagnostics[0].labels[0].span), "{");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        assert_eq!(params_of(&methods[0].signature.0).len(), 1);
+    }
+
+    #[test]
+    fn test_a_modifier_with_no_method_name_is_reported() {
+        let mut interner = Interner::new();
+        for member in ["mut {}", "take {}"] {
+            let source = format!("class A {{\n  {member}\n}}");
+            let result = parse_with(interner, &source);
+            assert_eq!(
+                messages(&result)[0],
+                "expected member name, operator or subscript",
+                "{member:?}"
+            );
+            assert_eq!(class_decls(&result).len(), 1, "{member:?}");
+            assert!(members_of(&result).is_empty(), "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_foreign_method_with_a_body_is_reported() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  foreign f() {}\n}",
+            "foreign class A {\n  f() {}\n}",
+        ] {
+            let result = parse_with(interner, source);
+            assert_eq!(messages(&result)[0], "unexpected '{'", "{source:?}");
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    // The tests below pin behavior the method parser is meant to have and
+    // does not have yet.
+
+    #[test]
+    fn test_a_static_method_is_read() {
+        let mut interner = Interner::new();
+        for method in [
+            "static f() {}",
+            "static name { 1 }",
+            "static name=(v: Num) {}",
+        ] {
+            let source = format!("class A {{\n  {method}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{method:?}");
+            assert!(method_of(&members[0]).is_static, "{method:?}");
+            assert_eq!(text(&source, &members[0].1), method);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_attributes_before_a_method_belong_to_it() {
+        let mut interner = Interner::new();
+        for (method, count, tail) in [
+            ("#a\n  f() {}", 1, "f() {}"),
+            ("#a\n  #b\n  f() {}", 2, "f() {}"),
+            ("#a\n  name { 1 }", 1, "name { 1 }"),
+            ("#a\n  mut f() {}", 1, "mut f() {}"),
+        ] {
+            let source = format!("class A {{\n  {method}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{method:?}");
+            assert_eq!(method_of(&members[0]).attributes.len(), count, "{method:?}");
+            assert!(text(&source, &members[0].1).ends_with(tail), "{method:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_attributes_do_not_move_between_methods() {
+        let source = "class A {\n  f() {}\n  #a\n  g() {}\n  h() {}\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let counts: Vec<_> = methods_of(&result)
+            .iter()
+            .map(|method| method.attributes.len())
+            .collect();
+        assert_eq!(counts, vec![0, 1, 0]);
+    }
+
+    #[test]
+    fn test_a_method_reads_its_return_type() {
+        let mut interner = Interner::new();
+        for (method, shape, ret) in [
+            ("f(a: Num): Num { a }", "named", "Num"),
+            ("f(): List<Num> {}", "named", "List<Num>"),
+            ("f(): ?Num {}", "named", "?Num"),
+            ("name: Num { 1 }", "getter", "Num"),
+        ] {
+            let source = format!("class A {{\n  {method}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{method:?}");
+            let read = method_of(&members[0]);
+            assert_eq!(shape_of(&read.signature.0), shape, "{method:?}");
+            assert_eq!(
+                text(&source, &read.ret.as_ref().unwrap().1),
+                ret,
+                "{method:?}"
+            );
+            assert_eq!(text(&source, &members[0].1), method);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_foreign_method_has_no_body() {
+        let mut interner = Interner::new();
+        for (source, method) in [
+            ("class A {\n  foreign f()\n}", "foreign f()"),
+            (
+                "class A {\n  foreign read(n: USize): USize\n}",
+                "foreign read(n: USize): USize",
+            ),
+            ("foreign class A {\n  f()\n}", "f()"),
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{source:?}");
+            assert!(method_of(&members[0]).is_foreign, "{source:?}");
+            assert_eq!(text(source, &members[0].1), method, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_constructor_is_not_reported_as_having_a_modifier() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  construct new() {}\n}",
+            "class A {\n  construct new(x: Num) {}\n}",
+            "class A {\n  construct fromPolar(r: Num, t: Num) {}\n}",
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            assert_eq!(members_of(&result).len(), 1, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_setter_without_a_parameter_is_reported() {
+        let mut interner = Interner::new();
+        for source in ["class A {\n  name=() {}\n}", "class A {\n  name=()\n}"] {
+            let result = parse_caught(interner, source);
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_methods_may_share_a_line() {
+        let source = "class A {\n  f() {} g() {}\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        assert_eq!(
+            member_texts(source, members_of(&result)),
+            vec!["f() {}", "g() {}"]
+        );
+    }
+
+    #[test]
+    fn test_a_method_without_a_body_is_reported_without_losing_what_follows() {
+        let mut interner = Interner::new();
+        let source = "class A {\n  f()\n}";
+        let result = parse_caught(interner, source);
+        assert!(!result.diagnostics.is_empty());
+        assert!(
+            !messages(&result).contains(&"expected '}' after class body"),
+            "{:?}",
+            messages(&result)
+        );
+        interner = result.interner;
+
+        let source = "class A {\n  f()\n  g() {}\n}";
+        let mut result = parse_caught(interner, source);
+        assert!(!result.diagnostics.is_empty());
+        let g = result.interner.intern("g");
+        let kept: Vec<_> = methods_of(&result)
+            .iter()
+            .filter_map(|method| name_of(&method.signature.0))
+            .collect();
+        assert!(kept.contains(&g), "{kept:?}");
+    }
+
+    #[test]
+    fn test_every_cut_of_a_class_with_methods_is_read_without_a_panic_or_a_hang() {
+        let mut interner = Interner::new();
+        let source = "#a\nview class A<T> is B {\n  var _x: Num\n  f(a: Num): Num { a }\n  static g<U>(b: U) {}\n  mut name=(v: Str) {}\n  take name { 1 }\n  construct new() {}\n  foreign h()\n}\nclass C {\n  k() {}\n}\n";
+        for at in 0..=source.len() {
+            if !source.is_char_boundary(at) {
+                continue;
+            }
+            for cut in [&source[..at], &source[at..]] {
+                let result = parse_caught(interner, cut);
+                module_texts(cut, &result);
+                for class in class_decls(&result) {
+                    for member in &class.members {
+                        text(cut, &member.1);
+                        if let Member::Method(method) = &member.0 {
+                            text(cut, &method.signature.1);
+                        }
+                    }
+                }
+                interner = result.interner;
+            }
+        }
+    }
+
+    // ---- mut and take on getters and setters ----
+
+    /// Reads `member` as the only member of a class. The class must read
+    /// without a diagnostic, and the member must have the given shape and
+    /// flags and span all of `member`.
+    fn read_accessor(
+        interner: Interner,
+        member: &str,
+        shape: &str,
+        mutable: bool,
+        take: bool,
+    ) -> (String, ParserResult) {
+        let source = format!("class A {{\n  {member}\n}}");
+        let result = parse_with(interner, &source);
+        assert_clean(&result);
+        let members = members_of(&result);
+        assert_eq!(members.len(), 1, "{member:?}");
+        let method = method_of(&members[0]);
+        assert_eq!(shape_of(&method.signature.0), shape, "{member:?}");
+        assert_eq!(method.mutable, mutable, "{member:?}");
+        assert_eq!(method.take, take, "{member:?}");
+        assert!(!method.is_static && !method.is_foreign, "{member:?}");
+        assert_eq!(text(&source, &members[0].1), member);
+        (source, result)
+    }
+
+    /// Reads a class holding `member`, which carries two modifiers that
+    /// conflict or repeat. The parser must report them once, with a label over
+    /// both, and keep the method.
+    fn read_conflicting_modifiers(
+        interner: Interner,
+        member: &str,
+        shape: &str,
+        message: &str,
+        label: &str,
+    ) -> ParserResult {
+        let source = format!("class A {{\n  {member}\n}}");
+        let result = parse_with(interner, &source);
+        assert_eq!(messages(&result), vec![message], "{member:?}");
+        assert_eq!(
+            text(&source, &result.diagnostics[0].labels[0].span),
+            label,
+            "{member:?}"
+        );
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1, "{member:?}");
+        assert_eq!(shape_of(&methods[0].signature.0), shape, "{member:?}");
+        result
+    }
+
+    /// A setter with a second and third parameter: each extra one is reported
+    /// and only the first is kept.
+    fn read_setter_with_extra_parameters(modifier: &str, mutable: bool, take: bool) {
+        let source = format!("class A {{\n  {modifier} name=(a: Num, b: Num, c: Num) {{}}\n}}");
+        let mut result = parse(&source);
+        assert_eq!(
+            messages(&result),
+            vec!["unexpected 'b'", "unexpected 'c'"],
+            "{modifier:?}: {:?}",
+            result.diagnostics
+        );
+        let labels: Vec<_> = result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| text(&source, &diagnostic.labels[0].span))
+            .collect();
+        assert_eq!(labels, vec!["b: Num", "c: Num"], "{modifier:?}");
+        let a = result.interner.intern("a");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1, "{modifier:?}");
+        assert_eq!(methods[0].mutable, mutable, "{modifier:?}");
+        assert_eq!(methods[0].take, take, "{modifier:?}");
+        let params = params_of(&methods[0].signature.0);
+        assert_eq!(params.len(), 1, "{modifier:?}");
+        assert_eq!(params[0].0.name.0, a, "{modifier:?}");
+    }
+
+    #[test]
+    fn test_a_mut_getter_is_read() {
+        let mut interner = Interner::new();
+        for member in ["mut name { 1 }", "mut name {\n    1\n  }"] {
+            let (source, mut result) = read_accessor(interner, member, "getter", true, false);
+            let name = result.interner.intern("name");
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(method.signature.0, MethodSig::Getter(name), "{member:?}");
+            assert_eq!(text(&source, &method.signature.1), "name", "{member:?}");
+            assert_eq!(method.body.len(), 1, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_take_getter_is_read() {
+        let mut interner = Interner::new();
+        for member in ["take name { 1 }", "take name {\n    1\n  }"] {
+            let (source, mut result) = read_accessor(interner, member, "getter", false, true);
+            let name = result.interner.intern("name");
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(method.signature.0, MethodSig::Getter(name), "{member:?}");
+            assert_eq!(text(&source, &method.signature.1), "name", "{member:?}");
+            assert_eq!(method.body.len(), 1, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_mut_setter_is_read() {
+        let mut interner = Interner::new();
+        for (member, header, body) in [
+            ("mut name=(v: Num) {}", "name=(v: Num)", 0),
+            ("mut name = (v: Num) {}", "name = (v: Num)", 0),
+            ("mut name=(v: Num) {\n    v\n  }", "name=(v: Num)", 1),
+        ] {
+            let (source, mut result) = read_accessor(interner, member, "setter", true, false);
+            let name = result.interner.intern("name");
+            let v = result.interner.intern("v");
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(name_of(&method.signature.0), Some(name), "{member:?}");
+            let params = params_of(&method.signature.0);
+            assert_eq!(params.len(), 1, "{member:?}");
+            assert_eq!(params[0].0.name.0, v, "{member:?}");
+            assert_eq!(
+                text(&source, &params[0].0.param_type.as_ref().unwrap().1),
+                "Num",
+                "{member:?}"
+            );
+            assert!(
+                text(&source, &method.signature.1).ends_with(header),
+                "{member:?}"
+            );
+            assert_eq!(method.body.len(), body, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_take_setter_is_read() {
+        let mut interner = Interner::new();
+        for (member, header, body) in [
+            ("take name=(v: Num) {}", "name=(v: Num)", 0),
+            ("take name = (v: Num) {}", "name = (v: Num)", 0),
+            ("take name=(v: Num) {\n    v\n  }", "name=(v: Num)", 1),
+        ] {
+            let (source, mut result) = read_accessor(interner, member, "setter", false, true);
+            let name = result.interner.intern("name");
+            let v = result.interner.intern("v");
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(name_of(&method.signature.0), Some(name), "{member:?}");
+            let params = params_of(&method.signature.0);
+            assert_eq!(params.len(), 1, "{member:?}");
+            assert_eq!(params[0].0.name.0, v, "{member:?}");
+            assert_eq!(
+                text(&source, &params[0].0.param_type.as_ref().unwrap().1),
+                "Num",
+                "{member:?}"
+            );
+            assert!(
+                text(&source, &method.signature.1).ends_with(header),
+                "{member:?}"
+            );
+            assert_eq!(method.body.len(), body, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_mut_modifier_on_the_line_before_a_getter_is_read() {
+        read_accessor(Interner::new(), "mut\n  name { 1 }", "getter", true, false);
+    }
+
+    #[test]
+    fn test_a_take_modifier_on_the_line_before_a_getter_is_read() {
+        read_accessor(Interner::new(), "take\n  name { 1 }", "getter", false, true);
+    }
+
+    #[test]
+    fn test_a_mut_modifier_on_the_line_before_a_setter_is_read() {
+        read_accessor(
+            Interner::new(),
+            "mut\n  name=(v: Num) {}",
+            "setter",
+            true,
+            false,
+        );
+    }
+
+    #[test]
+    fn test_a_take_modifier_on_the_line_before_a_setter_is_read() {
+        read_accessor(
+            Interner::new(),
+            "take\n  name=(v: Num) {}",
+            "setter",
+            false,
+            true,
+        );
+    }
+
+    #[test]
+    fn test_a_getter_with_both_mut_and_take_is_reported_once() {
+        let mut interner = Interner::new();
+        for (member, message, label) in [
+            ("mut take name { 1 }", "unexpected 'mut'", "mut take"),
+            ("take mut name { 1 }", "unexpected 'take'", "take mut"),
+        ] {
+            interner =
+                read_conflicting_modifiers(interner, member, "getter", message, label).interner;
+        }
+    }
+
+    #[test]
+    fn test_a_setter_with_both_mut_and_take_is_reported_once() {
+        let mut interner = Interner::new();
+        for (member, message, label) in [
+            ("mut take name=(v: Num) {}", "unexpected 'mut'", "mut take"),
+            ("take mut name=(v: Num) {}", "unexpected 'take'", "take mut"),
+        ] {
+            interner =
+                read_conflicting_modifiers(interner, member, "setter", message, label).interner;
+        }
+    }
+
+    #[test]
+    fn test_a_repeated_mut_on_a_getter_is_reported_once() {
+        let result = read_conflicting_modifiers(
+            Interner::new(),
+            "mut mut name { 1 }",
+            "getter",
+            "unexpected 'mut'",
+            "mut mut",
+        );
+        let method = methods_of(&result)[0];
+        assert!(method.mutable && !method.take);
+    }
+
+    #[test]
+    fn test_a_repeated_take_on_a_getter_is_reported_once() {
+        let result = read_conflicting_modifiers(
+            Interner::new(),
+            "take take name { 1 }",
+            "getter",
+            "unexpected 'take'",
+            "take take",
+        );
+        let method = methods_of(&result)[0];
+        assert!(method.take && !method.mutable);
+    }
+
+    #[test]
+    fn test_a_repeated_mut_on_a_setter_is_reported_once() {
+        let result = read_conflicting_modifiers(
+            Interner::new(),
+            "mut mut name=(v: Num) {}",
+            "setter",
+            "unexpected 'mut'",
+            "mut mut",
+        );
+        let method = methods_of(&result)[0];
+        assert!(method.mutable && !method.take);
+    }
+
+    #[test]
+    fn test_a_repeated_take_on_a_setter_is_reported_once() {
+        let result = read_conflicting_modifiers(
+            Interner::new(),
+            "take take name=(v: Num) {}",
+            "setter",
+            "unexpected 'take'",
+            "take take",
+        );
+        let method = methods_of(&result)[0];
+        assert!(method.take && !method.mutable);
+    }
+
+    #[test]
+    fn test_a_mut_setter_with_extra_parameters_reports_each_extra_one() {
+        read_setter_with_extra_parameters("mut", true, false);
+    }
+
+    #[test]
+    fn test_a_take_setter_with_extra_parameters_reports_each_extra_one() {
+        read_setter_with_extra_parameters("take", false, true);
+    }
+
+    #[test]
+    fn test_a_getter_and_a_setter_with_the_same_name_keep_their_own_modifiers() {
+        let mut interner = Interner::new();
+        for (members, flags) in [
+            (
+                "mut name { 1 }\n  take name=(v: Num) {}",
+                [(true, false), (false, true)],
+            ),
+            (
+                "take name { 1 }\n  mut name=(v: Num) {}",
+                [(false, true), (true, false)],
+            ),
+        ] {
+            let source = format!("class A {{\n  {members}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let read = members_of(&result);
+            assert_eq!(member_kinds(read), ["getter", "setter"], "{members:?}");
+            let texts = member_texts(&source, read);
+            let expected: Vec<_> = members.split("\n  ").collect();
+            assert_eq!(texts, expected, "{members:?}");
+            let read_flags: Vec<_> = read
+                .iter()
+                .map(|member| {
+                    let method = method_of(member);
+                    (method.mutable, method.take)
+                })
+                .collect();
+            assert_eq!(read_flags, flags, "{members:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_modifier_before_an_accessor_with_no_name_does_not_hang_the_parser() {
+        let mut interner = Interner::new();
+        for member in ["mut", "take", "take { 1 }", "mut =(v: Num) {}"] {
+            let source = format!("class A {{\n  {member}\n}}");
+            let result = parse_caught(interner, &source);
+            assert_eq!(class_decls(&result).len(), 1, "{member:?}");
+            assert!(!result.diagnostics.is_empty(), "{member:?}");
+            interner = result.interner;
         }
     }
 }

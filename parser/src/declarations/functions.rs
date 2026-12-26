@@ -3,7 +3,7 @@ use rook_diagnostics::Diagnostic;
 
 use crate::{
     Parser, SpecialModifiers,
-    ast::{Attribute, Function, Module, Parameter, Stmt},
+    ast::{Attribute, Function, Module, Parameter, Stmt, Type},
     lexer::Token,
 };
 
@@ -25,7 +25,7 @@ impl Parser {
 
                 parser.skip_new_lines();
                 let type_hint = if parser.match_token(&Token::Colon) {
-                    parser.type_expression(false)
+                    parser.type_expression(false, false)
                 } else {
                     parser.diagnostics.push(
                         Diagnostic::warning("parameter does not define a type")
@@ -67,6 +67,90 @@ impl Parser {
 
         params
     }
+
+    pub (crate) fn parse_return(
+        &mut self,
+        start: usize,
+        incomplete_from_parse: &mut bool,
+        params: &mut Vec<Spanned<Parameter>>,
+        pinned_borrows: &mut Vec<Spanned<SymbolId>>,
+    ) -> Option<Spanned<Type>> {
+        self.skip_new_lines();
+        if self.match_token(&Token::Colon) {
+            let type_exp = self.type_expression(false, false);
+            if type_exp.is_none() {
+                self.diagnostics.push(Diagnostic::error("expected type")
+                            .with_label(start..self.cur_span().end, "here")
+                            .with_note("Did you intend to write a type expression? e.g 'Type', '?Type', '&mut Type', '&Type'"));
+                None
+            } else {
+                self.skip_new_lines();
+                if self.match_token(&Token::From) {
+                    self.skip_new_lines();
+                    if self.expect(&Token::LeftParen, "expected '('") {
+                        fn pinned_param(parser: &mut Parser) -> Option<Spanned<SymbolId>> {
+                            parser.skip_new_lines();
+                            if parser.match_token(&Token::Ident)
+                                || parser.match_token(&Token::Field)
+                            {
+                                let name = parser.previous().text.clone();
+                                let name_sym = parser.interner.intern(&name);
+                                let name_span = parser.previous().span.clone();
+
+                                Some((name_sym, name_span))
+                            } else {
+                                parser.diagnostics.push(
+                                    Diagnostic::error("expected parameter")
+                                        .with_label(parser.prev_span(), "here"),
+                                );
+                                None
+                            }
+                        }
+
+                        if let Some(param) = pinned_param(self) {
+                            if params.iter().find(|p| p.0.name.0 == param.0).is_some() {
+                                pinned_borrows.push(param);
+                            } else {
+                                self.diagnostics.push(Diagnostic::error("unknown parameter")
+                                    .with_label(self.prev_span(), "here")
+                                    .with_note("A 'from' pinned-borrow parameter must match one of the function's parameter"));
+                            }
+
+                            while self.match_token(&Token::Comma) {
+                                self.skip_new_lines();
+
+                                if self.check(&Token::Comma) {
+                                    let span = self.cur_span();
+                                    self.diagnostics.push(
+                                        Diagnostic::warning("expected parameter")
+                                            .with_label(span, "here"),
+                                    );
+                                }
+
+                                if let Some(param) = pinned_param(self) {
+                                    if params.iter().find(|p| p.0.name.0 == param.0).is_none() {
+                                        self.diagnostics.push(Diagnostic::error("unknown parameter")
+                                    .with_label(self.prev_span(), "here")
+                                    .with_note("A 'from' pinned-borrow parameter must match one of the function's parameter"));
+                                    } else {
+                                        pinned_borrows.push(param);
+                                    }
+                                }
+                            }
+                        }
+
+                        self.skip_new_lines();
+                        self.expect(&Token::RightParen, "expected ')'");
+                    } else {
+                        *incomplete_from_parse = true;
+                    }
+                }
+                type_exp
+            }
+        } else {
+            None
+        }
+    }
     pub(crate) fn parse_functions(
         &mut self,
         start: usize,
@@ -105,7 +189,7 @@ impl Parser {
                 };
 
                 self.skip_new_lines();
-                let params = if self.check(&Token::LeftParen) {
+                let mut params = if self.check(&Token::LeftParen) {
                     self.match_token(&Token::LeftParen);
                     let params = self.parse_params();
                     self.skip_new_lines();
@@ -114,87 +198,16 @@ impl Parser {
                 } else {
                     vec![]
                 };
+
                 let mut incomplete_from_parse = false;
                 let mut pinned_borrows: Vec<Spanned<SymbolId>> = vec![];
-                self.skip_new_lines();
-                let return_type = if self.match_token(&Token::Colon) {
-                    let type_exp = self.type_expression(false);
-                    if type_exp.is_none() {
-                        self.diagnostics.push(Diagnostic::error("expected type")
-                            .with_label(start..self.cur_span().end, "here")
-                            .with_note("Did you intend to write a type expression? e.g 'Type', '?Type', '&mut Type', '&Type'"));
-                        None
-                    } else {
-                        self.skip_new_lines();
-                        if self.match_token(&Token::From) {
-                            self.skip_new_lines();
-                            if self.expect(&Token::LeftParen, "expected '('") {
-                                fn pinned_param(parser: &mut Parser) -> Option<Spanned<SymbolId>> {
-                                    parser.skip_new_lines();
-                                    if parser.match_token(&Token::Ident)
-                                        || parser.match_token(&Token::Field)
-                                    {
-                                        let name = parser.previous().text.clone();
-                                        let name_sym = parser.interner.intern(&name);
-                                        let name_span = parser.previous().span.clone();
 
-                                        Some((name_sym, name_span))
-                                    } else {
-                                        parser.diagnostics.push(
-                                            Diagnostic::error("expected parameter")
-                                                .with_label(parser.prev_span(), "here"),
-                                        );
-                                        None
-                                    }
-                                }
-
-                                if let Some(param) = pinned_param(self) {
-                                    if params.iter().find(|p| p.0.name.0 == param.0).is_some() {
-                                        pinned_borrows.push(param);
-                                    } else {
-                                        self.diagnostics.push(Diagnostic::error("unknown parameter")
-                                    .with_label(self.prev_span(), "here")
-                                    .with_note("A 'from' pinned-borrow parameter must match one of the function's parameter"));
-                                    }
-
-                                    while self.match_token(&Token::Comma) {
-                                        self.skip_new_lines();
-
-                                        if self.check(&Token::Comma) {
-                                            let span = self.cur_span();
-                                            self.diagnostics.push(
-                                                Diagnostic::warning("expected parameter")
-                                                    .with_label(span, "here"),
-                                            );
-                                        }
-
-                                        if let Some(param) = pinned_param(self) {
-                                            if params
-                                                .iter()
-                                                .find(|p| p.0.name.0 == param.0)
-                                                .is_none()
-                                            {
-                                                self.diagnostics.push(Diagnostic::error("unknown parameter")
-                                    .with_label(self.prev_span(), "here")
-                                    .with_note("A 'from' pinned-borrow parameter must match one of the function's parameter"));
-                                            } else {
-                                                pinned_borrows.push(param);
-                                            }
-                                        }
-                                    }
-                                }
-
-                                self.skip_new_lines();
-                                self.expect(&Token::RightParen, "expected ')'");
-                            } else {
-                                incomplete_from_parse = true;
-                            }
-                        }
-                        type_exp
-                    }
-                } else {
-                    None
-                };
+                let return_type = self.parse_return(
+                    start,
+                    &mut incomplete_from_parse,
+                    &mut params,
+                    &mut pinned_borrows,
+                );
 
                 let mut end = self.prev_span().end;
 
@@ -277,7 +290,7 @@ mod function_test {
         Interner, Parser,
         ast::{Function, Stmt, Type},
         lexer::lex,
-        parser_tests::parse,
+        parser_tests::parse_with,
     };
     use rook_diagnostics::Severity;
 
@@ -304,7 +317,13 @@ mod function_test {
     /// Reads one statement the way a module does: attributes and modifiers
     /// first, then the declaration they belong to.
     fn run(source: &str) -> (Parser, Option<Spanned<Stmt>>) {
-        let mut parser = parser_for(source);
+        run_with(Interner::new(), source)
+    }
+
+    /// Like `run`, with an interner the caller supplies. The parser holds it
+    /// afterwards.
+    fn run_with(interner: Interner, source: &str) -> (Parser, Option<Spanned<Stmt>>) {
+        let mut parser = parser_with(interner, source);
         let result = parser.declaration();
         (parser, result)
     }
@@ -446,6 +465,7 @@ mod function_test {
 
     #[test]
     fn test_parse_functions_leaves_a_token_that_is_not_func_alone() {
+        let mut interner = Interner::new();
         for source in [
             "",
             "x",
@@ -457,18 +477,20 @@ mod function_test {
             "#a",
             "unsafe func f {}",
         ] {
-            let mut parser = parser_for(source);
+            let mut parser = parser_with(interner, source);
             assert!(
                 parser.parse_functions(0, vec![], vec![]).is_none(),
                 "{source:?}"
             );
             assert_clean(source, &parser);
             assert_eq!(parser.curr_pos, 0, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_source_that_is_not_a_function_is_not_read_as_one() {
+        let mut interner = Interner::new();
         for source in [
             "x",
             "5",
@@ -478,7 +500,7 @@ mod function_test {
             "#a\n{}",
             "foreign class A {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert!(
                 !result
                     .module
@@ -486,6 +508,7 @@ mod function_test {
                     .any(|(stmt, _)| matches!(stmt, Stmt::Function(_))),
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
@@ -493,6 +516,7 @@ mod function_test {
 
     #[test]
     fn test_a_function_is_read_with_its_name() {
+        let mut interner = Interner::new();
         for (source, name) in [
             ("func f {}", "f"),
             ("func f { }", "f"),
@@ -502,16 +526,18 @@ mod function_test {
             ("func\nf\n{\n}", "f"),
             ("\n\nfunc f {}", "f"),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(name_text(source, function), name, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_the_span_of_a_function_runs_from_func_to_its_closing_brace() {
+        let mut interner = Interner::new();
         for (source, text) in [
             ("func f {}", "func f {}"),
             ("func f { x\ny }", "func f { x\ny }"),
@@ -519,9 +545,10 @@ mod function_test {
             ("\n\nfunc f {}", "func f {}"),
             ("func f {}}", "func f {}"),
         ] {
-            let (_, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (_, span) = function_of(source, &result);
             assert_eq!(&source[span.clone()], text, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -536,15 +563,17 @@ mod function_test {
 
     #[test]
     fn test_a_function_name_may_start_with_an_underscore() {
+        let mut interner = Interner::new();
         for (source, name) in [
             ("func _f {}", "_f"),
             ("func _ {}", "_"),
             ("func _f1 {}", "_f1"),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(name_text(source, function), name, "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
@@ -552,22 +581,25 @@ mod function_test {
 
     #[test]
     fn test_unsafe_before_func_is_read_as_part_of_the_function() {
+        let mut interner = Interner::new();
         for source in [
             "unsafe func f {}",
             "unsafe\nfunc f {}",
             "unsafe\n\nfunc f {}",
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(name_text(source, function), "f", "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     // A foreign function has no body, so its signature ends the statement.
     #[test]
     fn test_foreign_and_volatile_before_func_are_read_as_part_of_the_function() {
+        let mut interner = Interner::new();
         for (source, is_volatile, text) in [
             ("foreign func f()", false, "foreign func f()"),
             (
@@ -586,7 +618,7 @@ mod function_test {
                 "volatile foreign func f(a: Num): Num",
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert!(
                 result.diagnostics.is_empty(),
                 "{source:?}: {:?}",
@@ -600,6 +632,7 @@ mod function_test {
             assert!(function.is_foreign, "{source:?}");
             assert_eq!(function.is_volatile, is_volatile, "{source:?}");
             assert_eq!(&source[span.clone()], text, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -610,13 +643,30 @@ mod function_test {
     // count is compared with the same function written without the extra
     // modifier, so a rule about bodies cannot hide a rule about order.
 
-    /// How many diagnostics reading one statement reports for the source.
-    fn diagnostic_count(source: &str) -> usize {
-        run(source).0.diagnostics.len()
+    /// Counts the diagnostics of many sources with one interner.
+    struct Counter(Option<Interner>);
+
+    impl Counter {
+        fn new() -> Self {
+            Counter(Some(Interner::new()))
+        }
+
+        /// How many diagnostics reading one statement reports for the source.
+        fn count(&mut self, source: &str) -> usize {
+            let interner = self
+                .0
+                .take()
+                .expect("the interner comes back after each count");
+            let (parser, _) = run_with(interner, source);
+            let count = parser.diagnostics.len();
+            self.0 = Some(parser.interner);
+            count
+        }
     }
 
     #[test]
     fn test_volatile_before_foreign_is_accepted_and_after_it_is_reported() {
+        let mut counter = Counter::new();
         for (accepted, reported, base) in [
             (
                 "volatile foreign func f()",
@@ -629,13 +679,9 @@ mod function_test {
                 "foreign\nfunc f()",
             ),
         ] {
-            assert_eq!(
-                diagnostic_count(accepted),
-                diagnostic_count(base),
-                "{accepted:?}"
-            );
+            assert_eq!(counter.count(accepted), counter.count(base), "{accepted:?}");
             assert!(
-                diagnostic_count(reported) > diagnostic_count(base),
+                counter.count(reported) > counter.count(base),
                 "{reported:?}"
             );
         }
@@ -643,15 +689,19 @@ mod function_test {
 
     #[test]
     fn test_volatile_with_unsafe_is_reported_in_either_order() {
-        let base = diagnostic_count("unsafe func f {}");
+        let mut counter = Counter::new();
+        let base = counter.count("unsafe func f {}");
         for source in ["volatile unsafe func f {}", "unsafe volatile func f {}"] {
-            assert!(diagnostic_count(source) > base, "{source:?}");
+            assert!(counter.count(source) > base, "{source:?}");
         }
     }
 
     #[test]
     fn test_unsafe_and_foreign_together_are_reported_in_either_order() {
-        let base = diagnostic_count("unsafe func f {}").max(diagnostic_count("foreign func f()"));
+        let mut counter = Counter::new();
+        let base = counter
+            .count("unsafe func f {}")
+            .max(counter.count("foreign func f()"));
         for source in [
             "unsafe foreign func f {}",
             "foreign unsafe func f {}",
@@ -660,7 +710,7 @@ mod function_test {
             "volatile unsafe foreign func f {}",
             "volatile foreign unsafe func f {}",
         ] {
-            assert!(diagnostic_count(source) > base, "{source:?}");
+            assert!(counter.count(source) > base, "{source:?}");
         }
     }
 
@@ -671,12 +721,13 @@ mod function_test {
 
     #[test]
     fn test_a_repeated_unsafe_is_reported() {
+        let mut counter = Counter::new();
         for (repeated, base) in [
             ("unsafe unsafe func f {}", "unsafe func f {}"),
             ("unsafe\nunsafe\nfunc f {}", "unsafe\nfunc f {}"),
         ] {
             assert!(
-                diagnostic_count(repeated) > diagnostic_count(base),
+                counter.count(repeated) > counter.count(base),
                 "{repeated:?}"
             );
         }
@@ -684,6 +735,7 @@ mod function_test {
 
     #[test]
     fn test_a_repeated_foreign_is_reported() {
+        let mut counter = Counter::new();
         for (repeated, base) in [
             ("foreign foreign func f()", "foreign func f()"),
             ("foreign\nforeign\nfunc f()", "foreign\nfunc f()"),
@@ -693,7 +745,7 @@ mod function_test {
             ),
         ] {
             assert!(
-                diagnostic_count(repeated) > diagnostic_count(base),
+                counter.count(repeated) > counter.count(base),
                 "{repeated:?}"
             );
         }
@@ -701,6 +753,7 @@ mod function_test {
 
     #[test]
     fn test_a_repeated_volatile_is_reported() {
+        let mut counter = Counter::new();
         for (repeated, base) in [
             (
                 "volatile volatile foreign func f()",
@@ -713,7 +766,7 @@ mod function_test {
             ("volatile volatile func f {}", "volatile func f {}"),
         ] {
             assert!(
-                diagnostic_count(repeated) > diagnostic_count(base),
+                counter.count(repeated) > counter.count(base),
                 "{repeated:?}"
             );
         }
@@ -721,6 +774,7 @@ mod function_test {
 
     #[test]
     fn test_each_extra_repeat_of_a_modifier_is_reported() {
+        let mut counter = Counter::new();
         for (word, rest, tail) in [
             ("unsafe", "", " {}"),
             ("foreign", "", "()"),
@@ -729,7 +783,7 @@ mod function_test {
             let counts: Vec<usize> = (1..=3)
                 .map(|times| {
                     let source = format!("{}{rest}func f{tail}", format!("{word} ").repeat(times));
-                    diagnostic_count(&source)
+                    counter.count(&source)
                 })
                 .collect();
             assert!(
@@ -741,6 +795,7 @@ mod function_test {
 
     #[test]
     fn test_a_function_with_a_repeated_modifier_is_still_read() {
+        let mut interner = Interner::new();
         for source in [
             "unsafe unsafe func f {}",
             "foreign foreign func f()",
@@ -748,12 +803,13 @@ mod function_test {
             "volatile volatile foreign func f()",
             "volatile foreign foreign func f()",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(result.module.len(), 1, "{source:?}");
             let (Stmt::Function(function), _) = &result.module[0] else {
                 panic!("{source:?}: the statement is not a function");
             };
             assert_eq!(name_text(source, function), "f", "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -769,6 +825,7 @@ mod function_test {
 
     #[test]
     fn test_a_function_reads_its_type_arguments() {
+        let mut interner = Interner::new();
         for (source, args) in [
             ("func f {}", vec![]),
             ("func f<T> {}", vec!["T"]),
@@ -776,12 +833,13 @@ mod function_test {
             ("func f<X, Y, Z> {}", vec!["X", "Y", "Z"]),
             ("func f <T> {}", vec!["T"]),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(name_text(source, function), "f", "{source:?}");
             assert_eq!(type_arg_texts(source, function), args, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -800,16 +858,18 @@ mod function_test {
 
     #[test]
     fn test_type_arguments_may_wrap_lines() {
+        let mut interner = Interner::new();
         for (source, args) in [
             ("func f<\nT, U> {}", vec!["T", "U"]),
             ("func f<K, V\n> {}", vec!["K", "V"]),
             ("func f<K,\n> {}", vec!["K"]),
             ("func f\n<T> {}", vec!["T"]),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(type_arg_texts(source, function), args, "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
@@ -817,30 +877,34 @@ mod function_test {
     // so does a class header that ends in type arguments.
     #[test]
     fn test_a_newline_may_separate_the_type_arguments_from_the_body() {
+        let mut interner = Interner::new();
         for (source, args) in [
             ("func f<T>\n{}", vec!["T"]),
             ("func f<K, V>\n\n{\n}", vec!["K", "V"]),
             ("func f<List<T>>\n{}", vec!["List<T>"]),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(type_arg_texts(source, function), args, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_trailing_comma_in_type_arguments_is_allowed() {
+        let mut interner = Interner::new();
         for (source, args) in [
             ("func f<K,> {}", vec!["K"]),
             ("func f<K, V,> {}", vec!["K", "V"]),
             ("func f<K,\n> {}", vec!["K"]),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(type_arg_texts(source, function), args, "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
@@ -868,6 +932,7 @@ mod function_test {
 
     #[test]
     fn test_type_argument_errors() {
+        let mut interner = Interner::new();
         for (source, first) in [
             ("func f<> {}", "expected type argument"),
             ("func f<", "expected type argument"),
@@ -875,10 +940,11 @@ mod function_test {
             ("func f<K", "expected '>'"),
             ("func f<K {}", "expected '>'"),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(name_text(source, function), "f", "{source:?}");
             assert_eq!(messages(&parser)[0], first, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -896,22 +962,25 @@ mod function_test {
 
     #[test]
     fn test_a_nested_type_argument_is_one_argument() {
+        let mut interner = Interner::new();
         for (source, args) in [
             ("func f<List<T>> {}", vec!["List<T>"]),
             ("func f<List<T>>{}", vec!["List<T>"]),
             ("func f<Map<K, List<V>>> {}", vec!["Map<K, List<V>>"]),
             ("func f<K, List<V>> {}", vec!["K", "List<V>"]),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(type_arg_texts(source, function), args, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_type_arguments_come_with_modifiers_attributes_and_a_body() {
+        let mut interner = Interner::new();
         for (source, attributes, args) in [
             ("unsafe func f<T> {}", 0, vec!["T"]),
             ("#a\nfunc f<T> {}", 1, vec!["T"]),
@@ -919,11 +988,12 @@ mod function_test {
             ("func f<T> { x }", 0, vec!["T"]),
             ("func f<T> { var m = {\"a\": 1} }", 0, vec!["T"]),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(function.attributes.len(), attributes, "{source:?}");
             assert_eq!(type_arg_texts(source, function), args, "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
@@ -934,24 +1004,28 @@ mod function_test {
 
     #[test]
     fn test_every_prefix_and_suffix_of_a_generic_function_module_keeps_its_invariants() {
+        let mut interner = Interner::new();
         let source =
             "func f<K, List<V>,> {}\nunsafe func g<T> { x }\n#a\nfunc h<List<Map<K, V>>>{}\n";
-        let mut parser = parser_for(source);
+        let mut parser = parser_with(interner, source);
         let statements = read_all(&mut parser);
         assert_clean(source, &parser);
         assert_eq!(statements.len(), 3);
+        interner = parser.interner;
 
         for end in 0..=source.len() {
             let prefix = &source[..end];
-            let mut parser = parser_for(prefix);
+            let mut parser = parser_with(interner, prefix);
             let statements = read_all(&mut parser);
             assert_invariants(prefix, &parser, &statements);
+            interner = parser.interner;
         }
         for start in 0..=source.len() {
             let suffix = &source[start..];
-            let mut parser = parser_for(suffix);
+            let mut parser = parser_with(interner, suffix);
             let statements = read_all(&mut parser);
             assert_invariants(suffix, &parser, &statements);
+            interner = parser.interner;
         }
     }
 
@@ -995,6 +1069,7 @@ mod function_test {
 
     #[test]
     fn test_a_function_reads_its_parameters() {
+        let mut interner = Interner::new();
         for (source, params) in [
             ("func f() {}", vec![]),
             ("func f( ) {}", vec![]),
@@ -1013,12 +1088,13 @@ mod function_test {
             ),
             ("func f(_a: Num) {}", vec![("_a", Some("Num"))]),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(name_text(source, function), "f", "{source:?}");
             assert_eq!(param_texts(source, function), params, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -1044,6 +1120,7 @@ mod function_test {
     // Mutability and optionality belong to the type of a parameter.
     #[test]
     fn test_a_parameter_type_keeps_its_kind() {
+        let mut interner = Interner::new();
         for (source, kind) in [
             ("func f(a: Num) {}", "path"),
             ("func f(a: List<Num>) {}", "path"),
@@ -1053,17 +1130,19 @@ mod function_test {
             ("func f(a: Func(Num): Num) {}", "function"),
             ("func f(a: Never) {}", "never"),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             let (param, _) = &function.params[0];
             let (param_type, _) = param.param_type.as_ref().expect("a parameter type");
             assert_eq!(type_kind(param_type), kind, "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_newline_may_separate_the_parts_of_the_header() {
+        let mut interner = Interner::new();
         for source in [
             "func f(a: Num)\n{}",
             "func f(a: Num): Num\n{}",
@@ -1071,29 +1150,33 @@ mod function_test {
             "func f(\n\na: Num\n\n) {}",
             "func f(a:\nNum) {}",
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(function.params.len(), 1, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     // The reference gives every parameter a type.
     #[test]
     fn test_a_parameter_without_a_type_is_reported() {
+        let mut interner = Interner::new();
         for source in [
             "func f(a) {}",
             "func f(a, b: Num) {}",
             "func f(a: Num, b) {}",
         ] {
-            let (parser, _) = run(source);
+            let (parser, _) = run_with(interner, source);
             assert!(!parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_parameter_errors() {
+        let mut interner = Interner::new();
         for (source, label) in [
             ("func f(5) {}", "5"),
             ("func f(a: Num {}", "{"),
@@ -1101,15 +1184,17 @@ mod function_test {
             ("func f(", ""),
             ("func f(a: Num", ""),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             function_of(source, &result);
             assert_eq!(messages(&parser)[0], "expected ')'", "{source:?}");
             assert_eq!(label_texts(source, &parser)[0], label, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_function_reads_its_return_type() {
+        let mut interner = Interner::new();
         for (source, result_text) in [
             ("func f() {}", None),
             ("func f(): Num {}", Some("Num")),
@@ -1122,16 +1207,18 @@ mod function_test {
             ("func f(): Never {}", Some("Never")),
             ("func f(): Num\n{}", Some("Num")),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(return_text(source, function), result_text, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_return_type_keeps_its_kind() {
+        let mut interner = Interner::new();
         for (source, kind) in [
             ("func f(): Num {}", "path"),
             ("func f(): &Num {}", "ref"),
@@ -1140,10 +1227,11 @@ mod function_test {
             ("func f(): Func(Num): Num {}", "function"),
             ("func halt(): Never {}", "never"),
         ] {
-            let (_, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             let (return_type, _) = function.return_type.as_ref().expect("a return type");
             assert_eq!(type_kind(return_type), kind, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -1157,15 +1245,18 @@ mod function_test {
 
     #[test]
     fn test_a_missing_return_type_after_a_colon_is_reported() {
+        let mut interner = Interner::new();
         for source in ["func f(): {}", "func f(a: Num): {}", "func f():"] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             function_of(source, &result);
             assert!(!parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_parameters_and_a_result_come_with_type_arguments_modifiers_and_attributes() {
+        let mut interner = Interner::new();
         for (source, attributes, args, params, result_text) in [
             (
                 "func f<T>(a: T): T {}",
@@ -1196,19 +1287,21 @@ mod function_test {
                 Some("?Num"),
             ),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(function.attributes.len(), attributes, "{source:?}");
             assert_eq!(type_arg_texts(source, function), args, "{source:?}");
             assert_eq!(param_texts(source, function), params, "{source:?}");
             assert_eq!(return_text(source, function), result_text, "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
     // A name is public unless it starts with an underscore.
     #[test]
     fn test_a_function_is_public_unless_its_name_starts_with_an_underscore() {
+        let mut interner = Interner::new();
         for (source, is_public) in [
             ("func f {}", true),
             ("func area {}", true),
@@ -1217,9 +1310,10 @@ mod function_test {
             ("func f() {}", true),
             ("func _f(a: Num): Num {}", false),
         ] {
-            let (_, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(function.is_public, is_public, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -1243,17 +1337,20 @@ mod function_test {
 
     #[test]
     fn test_every_prefix_and_suffix_of_a_function_module_with_parameters_keeps_its_invariants() {
+        let mut interner = Interner::new();
         for end in 0..=PARAMETER_MODULE.len() {
             let prefix = &PARAMETER_MODULE[..end];
-            let mut parser = parser_for(prefix);
+            let mut parser = parser_with(interner, prefix);
             let statements = read_all(&mut parser);
             assert_invariants(prefix, &parser, &statements);
+            interner = parser.interner;
         }
         for start in 0..=PARAMETER_MODULE.len() {
             let suffix = &PARAMETER_MODULE[start..];
-            let mut parser = parser_for(suffix);
+            let mut parser = parser_with(interner, suffix);
             let statements = read_all(&mut parser);
             assert_invariants(suffix, &parser, &statements);
+            interner = parser.interner;
         }
     }
 
@@ -1265,6 +1362,7 @@ mod function_test {
 
     #[test]
     fn test_a_function_reads_bounded_type_arguments() {
+        let mut interner = Interner::new();
         for (source, args) in [
             ("func f<T: Comparable>() {}", vec!["T: Comparable"]),
             ("func f<K: Hashable, V>() {}", vec!["K: Hashable", "V"]),
@@ -1272,11 +1370,12 @@ mod function_test {
             ("func f<T: Comparable,> {}", vec!["T: Comparable"]),
             ("func f<T:\nComparable>() {}", vec!["T:\nComparable"]),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(type_arg_texts(source, function), args, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -1318,14 +1417,16 @@ mod function_test {
     // The reference allows any name before the colon of a bound.
     #[test]
     fn test_a_bound_name_may_be_longer_than_one_letter() {
+        let mut interner = Interner::new();
         for source in [
             "func f<Item: Comparable>() {}",
             "func f<Key: Hashable, Value>() {}",
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert!(is_bound(&function.type_args[0].0), "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
@@ -1353,6 +1454,7 @@ mod function_test {
 
     #[test]
     fn test_a_function_body_keeps_its_statements() {
+        let mut interner = Interner::new();
         for (source, kinds) in [
             ("func f {}", vec![]),
             ("func f { x }", vec!["expr"]),
@@ -1369,26 +1471,29 @@ mod function_test {
             ("func f(a: Num): Num { a }", vec!["expr"]),
             ("func f<T>(a: T): T { var b = a\nb }", vec!["var", "expr"]),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(body_kinds(function), kinds, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_block_in_a_function_body_keeps_its_own_statements() {
+        let mut interner = Interner::new();
         let source = "func f { { x\ny } }";
-        let (_, result) = run(source);
+        let (parser, result) = run_with(interner, source);
         let (function, _) = function_of(source, &result);
         let Stmt::Block(inner) = &function.body[0].0 else {
             panic!("the statement is not a block");
         };
         assert_eq!(inner.len(), 2);
+        interner = parser.interner;
 
         let source = "func f { #a\n{ var y = 1 } }";
-        let (_, result) = run(source);
+        let (_, result) = run_with(interner, source);
         let (function, _) = function_of(source, &result);
         let Stmt::AttributeBlock { body, attributes } = &function.body[0].0 else {
             panic!("the statement is not an attributed block");
@@ -1416,6 +1521,7 @@ mod function_test {
 
     #[test]
     fn test_body_statements_lie_inside_the_function_in_order() {
+        let mut interner = Interner::new();
         for source in [
             "func f { x\ny }",
             "func f { var a = 1\nvar b = 2 }",
@@ -1423,7 +1529,7 @@ mod function_test {
             "func f {\n  #a\n  { x }\n  var z = 1\n}",
             "func f(a: Num): Num { var m = {\"k\": 1}\n({}) }",
         ] {
-            let (_, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, span) = function_of(source, &result);
             let opening = source.find('{').unwrap();
             let mut previous_end = opening + 1;
@@ -1435,6 +1541,7 @@ mod function_test {
                 assert!(statement.end <= span.end, "{source:?}: {statement:?}");
                 previous_end = statement.end;
             }
+            interner = parser.interner;
         }
     }
 
@@ -1456,6 +1563,7 @@ mod function_test {
 
     #[test]
     fn test_every_class_in_a_function_body_is_reported_and_kept() {
+        let mut interner = Interner::new();
         for (source, kinds, labels) in [
             (
                 "func f { class A {}\nclass B {} }",
@@ -1473,7 +1581,7 @@ mod function_test {
                 vec!["class A {}"],
             ),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(body_kinds(function), kinds, "{source:?}");
             assert_eq!(
@@ -1483,32 +1591,37 @@ mod function_test {
             );
             assert_eq!(label_texts(source, &parser), labels, "{source:?}");
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_an_error_in_a_body_statement_does_not_hide_the_function() {
+        let mut interner = Interner::new();
         for (source, first) in [
             ("func f { var x = }", "expected expression after '='"),
             ("func f { var = 1 }", "expected variable name"),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(name_text(source, function), "f", "{source:?}");
             assert_eq!(messages(&parser)[0], first, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_an_unclosed_block_in_a_function_body_is_reported() {
+        let mut interner = Interner::new();
         let source = "func f { { x }";
-        let (parser, result) = run(source);
+        let (parser, result) = run_with(interner, source);
         let (function, _) = function_of(source, &result);
         assert_eq!(messages(&parser), [FUNCTION_CLOSE_ERROR]);
         assert_eq!(body_kinds(function), ["block"]);
+        interner = parser.interner;
 
         let source = "func f { { x";
-        let (parser, result) = run(source);
+        let (parser, result) = run_with(interner, source);
         let (function, _) = function_of(source, &result);
         assert_eq!(messages(&parser), [BLOCK_CLOSE_ERROR, FUNCTION_CLOSE_ERROR]);
         assert_eq!(body_kinds(function), ["block"]);
@@ -1520,13 +1633,14 @@ mod function_test {
     // line of the signature is reported, and it is still read as a block.
     #[test]
     fn test_a_foreign_function_with_a_body_is_reported() {
+        let mut interner = Interner::new();
         for source in [
             "foreign func f() {}",
             "foreign func f(): Num {}",
             "foreign func f<T>(a: T) {}",
             "volatile foreign func f(): Num { x }",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(
                 result
                     .diagnostics
@@ -1546,19 +1660,21 @@ mod function_test {
                 "{source:?}"
             );
             assert!(matches!(result.module[1].0, Stmt::Block(_)), "{source:?}");
+            interner = result.interner;
         }
     }
 
     // A `{` on a later line is a standalone block, so nothing is reported.
     #[test]
     fn test_a_block_on_the_next_line_after_a_foreign_function_is_not_reported() {
+        let mut interner = Interner::new();
         for source in [
             "foreign func f()\n{}",
             "foreign func f()\n\n{}",
             "foreign func f(): Num\n{}",
             "foreign func f<T>(a: T)\n{ x }",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert!(
                 result.diagnostics.is_empty(),
                 "{source:?}: {:?}",
@@ -1570,22 +1686,25 @@ mod function_test {
                 "{source:?}"
             );
             assert!(matches!(result.module[1].0, Stmt::Block(_)), "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_foreign_function_without_a_body_is_read() {
+        let mut interner = Interner::new();
         for source in [
             "foreign func f()",
             "foreign func f(a: Num): Num",
             "volatile foreign func f(): Num",
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(name_text(source, function), "f", "{source:?}");
             assert!(function.body.is_empty(), "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -1605,19 +1724,21 @@ mod function_test {
 
     #[test]
     fn test_a_function_that_is_not_foreign_needs_a_body() {
+        let mut interner = Interner::new();
         for source in [
             "func f()",
             "func f(a: Num): Num",
             "unsafe func f()",
             "func f<T>(a: T)",
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             function_of(source, &result);
             assert_eq!(
                 messages(&parser)[0],
                 "expected '{' for func 'f'",
                 "{source:?}"
             );
+            interner = parser.interner;
         }
     }
 
@@ -1651,17 +1772,20 @@ mod function_test {
 
     #[test]
     fn test_every_prefix_and_suffix_of_a_function_module_with_bodies_keeps_its_invariants() {
+        let mut interner = Interner::new();
         for end in 0..=BODY_MODULE.len() {
             let prefix = &BODY_MODULE[..end];
-            let mut parser = parser_for(prefix);
+            let mut parser = parser_with(interner, prefix);
             let statements = read_all(&mut parser);
             assert_invariants(prefix, &parser, &statements);
+            interner = parser.interner;
         }
         for start in 0..=BODY_MODULE.len() {
             let suffix = &BODY_MODULE[start..];
-            let mut parser = parser_for(suffix);
+            let mut parser = parser_with(interner, suffix);
             let statements = read_all(&mut parser);
             assert_invariants(suffix, &parser, &statements);
+            interner = parser.interner;
         }
     }
 
@@ -1677,6 +1801,7 @@ mod function_test {
 
     #[test]
     fn test_a_function_reads_its_pinned_borrows() {
+        let mut interner = Interner::new();
         for (source, pins) in [
             ("func f(a: &Num): &Num from(a) {}", vec!["a"]),
             (
@@ -1698,13 +1823,14 @@ mod function_test {
             ),
             ("func f(a: &Num): &Num from ( a ) {}", vec!["a"]),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, span) = function_of(source, &result);
             assert_eq!(pinned_texts(source, function), pins, "{source:?}");
             assert_eq!(return_text(source, function), Some("&Num"), "{source:?}");
             assert_eq!(&source[span.clone()], source, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -1724,21 +1850,24 @@ mod function_test {
 
     #[test]
     fn test_a_function_without_a_from_clause_pins_nothing() {
+        let mut interner = Interner::new();
         for source in [
             "func f {}",
             "func f(a: &Num) {}",
             "func f(a: &Num): &Num {}",
             "foreign func f(a: &Num): &Num",
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert!(function.pinned_borrows.is_empty(), "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_newline_may_separate_the_parts_of_a_pinned_result() {
+        let mut interner = Interner::new();
         for source in [
             "func f(a: &Num): &Num\nfrom(a) {}",
             "func f(a: &Num): &Num\n\nfrom(a) {}",
@@ -1748,17 +1877,19 @@ mod function_test {
             "func f(a: &Num): &Num from(a)\n{}",
             "func f(a: &Num, b: &Num): &Num from(a,\nb) {}",
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, span) = function_of(source, &result);
             assert!(!function.pinned_borrows.is_empty(), "{source:?}");
             assert_eq!(&source[span.clone()], source, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_pinned_result_may_follow_any_result_type() {
+        let mut interner = Interner::new();
         for (source, result_type) in [
             ("func f(a: Num): Slice from(a) {}", "Slice"),
             ("func f(a: Num): List<Num> from(a) {}", "List<Num>"),
@@ -1766,7 +1897,7 @@ mod function_test {
             ("func f(a: &Num): &mut Num from(a) {}", "&mut Num"),
             ("func f(a: Num): ?Num from(a) {}", "?Num"),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(
                 return_text(source, function),
@@ -1775,11 +1906,13 @@ mod function_test {
             );
             assert_eq!(pinned_texts(source, function), ["a"], "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_pinned_borrows_come_with_type_arguments_modifiers_and_attributes() {
+        let mut interner = Interner::new();
         for (source, pins) in [
             ("#x\nunsafe func f(a: &Num): &Num from(a) {}", vec!["a"]),
             ("func f<T>(a: &T): &T from(a) {}", vec!["a"]),
@@ -1789,17 +1922,19 @@ mod function_test {
                 vec!["a", "b"],
             ),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, span) = function_of(source, &result);
             assert_eq!(pinned_texts(source, function), pins, "{source:?}");
             assert_eq!(&source[span.clone()], source, "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_pinned_function_keeps_its_body() {
+        let mut interner = Interner::new();
         for (source, kinds) in [
             ("func f(a: &Num): &Num from(a) {}", vec![]),
             ("func f(a: &Num): &Num from(a) { a }", vec!["expr"]),
@@ -1808,11 +1943,12 @@ mod function_test {
                 vec!["var", "expr"],
             ),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, span) = function_of(source, &result);
             assert_eq!(body_kinds(function), kinds, "{source:?}");
             assert_eq!(&source[span.clone()], source, "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
@@ -1847,6 +1983,7 @@ mod function_test {
     // The reference requires every name to be a parameter of the same function.
     #[test]
     fn test_a_pinned_name_that_is_not_a_parameter_is_unknown() {
+        let mut interner = Interner::new();
         for (source, name, pins) in [
             ("func f(a: &Num): &Num from(b) {}", "b", vec![]),
             (
@@ -1860,17 +1997,19 @@ mod function_test {
                 vec!["a"],
             ),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(messages(&parser), ["unknown parameter"], "{source:?}");
             assert_eq!(label_texts(source, &parser), [name], "{source:?}");
             assert_eq!(pinned_texts(source, function), pins, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     // A parameter named with a leading underscore is a parameter like any other.
     #[test]
     fn test_a_parameter_with_a_leading_underscore_can_be_pinned() {
+        let mut interner = Interner::new();
         for (source, pins) in [
             ("func f(_a: &Num): &Num from(_a) {}", vec!["_a"]),
             (
@@ -1882,10 +2021,11 @@ mod function_test {
                 vec!["_a", "b"],
             ),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(pinned_texts(source, function), pins, "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
@@ -1895,6 +2035,7 @@ mod function_test {
     // part of the result and a foreign function only lacks a body.
     #[test]
     fn test_a_foreign_function_can_pin_its_result() {
+        let mut interner = Interner::new();
         for (source, pins, text) in [
             (
                 "foreign func f(a: &Num): &Num from(a)",
@@ -1917,12 +2058,13 @@ mod function_test {
                 "foreign func f(a: &Num): &Num from(a)",
             ),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, span) = function_of(source, &result);
             assert!(function.is_foreign, "{source:?}");
             assert_eq!(pinned_texts(source, function), pins, "{source:?}");
             assert_eq!(&source[span.clone()], text, "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
@@ -1930,13 +2072,15 @@ mod function_test {
     // result type has nothing to pin.
     #[test]
     fn test_a_from_clause_without_a_result_type_is_reported() {
+        let mut interner = Interner::new();
         for source in [
             "func f(a: &Num) from(a) {}",
             "unsafe func f(a: &Num) from(a) {}",
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             function_of(source, &result);
             assert!(!parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -1944,6 +2088,7 @@ mod function_test {
 
     #[test]
     fn test_pinned_borrow_errors() {
+        let mut interner = Interner::new();
         for (source, message) in [
             ("func f(a: &Num): &Num from {}", "expected '('"),
             ("func f(a: &Num): &Num from a {}", "expected '('"),
@@ -1963,9 +2108,10 @@ mod function_test {
             ("func f(a: &Num): &Num from(", "expected parameter"),
             ("func f(a: &Num): &Num from(a", "expected ')'"),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             function_of(source, &result);
             assert_eq!(messages(&parser)[0], message, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -1981,15 +2127,17 @@ mod function_test {
 
     #[test]
     fn test_an_empty_pinned_list_is_one_error_and_keeps_the_body() {
+        let mut interner = Interner::new();
         for source in [
             "func f(a: &Num): &Num from() { a }",
             "func f(a: &Num): &Num from(\n) { a }",
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, span) = function_of(source, &result);
             assert_eq!(messages(&parser), ["expected parameter"], "{source:?}");
             assert_eq!(body_kinds(function), ["expr"], "{source:?}");
             assert_eq!(&source[span.clone()], source, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -2007,6 +2155,7 @@ mod function_test {
     // what follows is read as separate statements.
     #[test]
     fn test_a_from_without_a_list_ends_the_function_at_from() {
+        let mut interner = Interner::new();
         for (source, kinds) in [
             (
                 "func f(a: &Num): &Num from { a }",
@@ -2017,7 +2166,7 @@ mod function_test {
                 vec!["function", "expr", "block"],
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(result.diagnostics[0].message, "expected '('", "{source:?}");
             let found: Vec<&str> = result
                 .module
@@ -2040,6 +2189,7 @@ mod function_test {
                 "func f(a: &Num): &Num from",
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
@@ -2054,11 +2204,12 @@ mod function_test {
 
     #[test]
     fn test_a_pinned_function_needs_a_body_unless_it_is_foreign() {
+        let mut interner = Interner::new();
         for source in [
             "func f(a: &Num): &Num from(a)",
             "unsafe func f(a: &Num): &Num from(a)",
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(
                 messages(&parser)[0],
@@ -2066,6 +2217,7 @@ mod function_test {
                 "{source:?}"
             );
             assert_eq!(pinned_texts(source, function), ["a"], "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -2103,17 +2255,20 @@ mod function_test {
 
     #[test]
     fn test_every_prefix_and_suffix_of_a_pinned_module_keeps_its_invariants() {
+        let mut interner = Interner::new();
         for end in 0..=PINNED_MODULE.len() {
             let prefix = &PINNED_MODULE[..end];
-            let mut parser = parser_for(prefix);
+            let mut parser = parser_with(interner, prefix);
             let statements = read_all(&mut parser);
             assert_invariants(prefix, &parser, &statements);
+            interner = parser.interner;
         }
         for start in 0..=PINNED_MODULE.len() {
             let suffix = &PINNED_MODULE[start..];
-            let mut parser = parser_for(suffix);
+            let mut parser = parser_with(interner, suffix);
             let statements = read_all(&mut parser);
             assert_invariants(suffix, &parser, &statements);
+            interner = parser.interner;
         }
     }
 
@@ -2121,6 +2276,7 @@ mod function_test {
 
     #[test]
     fn test_attributes_are_kept_on_the_function() {
+        let mut interner = Interner::new();
         for (source, names) in [
             ("func f {}", vec![]),
             ("#a\nfunc f {}", vec!["a"]),
@@ -2128,10 +2284,11 @@ mod function_test {
             ("#g(x, y = 2)\nunsafe func f {}", vec!["g"]),
             ("#a #b\nfunc f {}", vec!["a", "b"]),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(attribute_names(source, function), names, "{source:?}");
             assert_clean(source, &parser);
+            interner = parser.interner;
         }
     }
 
@@ -2139,6 +2296,7 @@ mod function_test {
 
     #[test]
     fn test_a_function_body_holds_statements() {
+        let mut interner = Interner::new();
         for source in [
             "func f { x }",
             "func f { x\ny }",
@@ -2151,12 +2309,13 @@ mod function_test {
             "func f { ({\"a\": 1}) }",
             "func f { [{}] }",
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, span) = function_of(source, &result);
             assert_eq!(name_text(source, function), "f", "{source:?}");
             assert_clean(source, &parser);
             assert_eq!(&source[span.clone()], source, "{source:?}");
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -2174,6 +2333,7 @@ mod function_test {
 
     #[test]
     fn test_a_missing_function_name_is_reported() {
+        let mut interner = Interner::new();
         for (source, label) in [
             ("func {}", "{"),
             ("func 5 {}", "5"),
@@ -2183,7 +2343,7 @@ mod function_test {
             ("func", ""),
             ("func\n", ""),
         ] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             assert!(result.is_none(), "{source:?}");
             assert_eq!(messages(&parser), [NAME_ERROR], "{source:?}");
             assert_eq!(label_texts(source, &parser), [label], "{source:?}");
@@ -2195,13 +2355,15 @@ mod function_test {
                     "{source:?}"
                 );
             }
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_missing_opening_brace_is_reported_and_the_function_is_still_read() {
+        let mut interner = Interner::new();
         for (source, label) in [("func f", ""), ("func f x }", "x"), ("func f\n", "")] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(name_text(source, function), "f", "{source:?}");
             assert_eq!(
@@ -2210,13 +2372,15 @@ mod function_test {
                 "{source:?}"
             );
             assert_eq!(label_texts(source, &parser)[0], label, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_missing_closing_brace_is_reported_and_the_function_is_still_read() {
+        let mut interner = Interner::new();
         for source in ["func f {", "func f { x", "func f {\n  x\n  y\n"] {
-            let (parser, result) = run(source);
+            let (parser, result) = run_with(interner, source);
             let (function, _) = function_of(source, &result);
             assert_eq!(name_text(source, function), "f", "{source:?}");
             assert_eq!(
@@ -2226,20 +2390,23 @@ mod function_test {
             );
             assert_eq!(label_texts(source, &parser), [""], "{source:?}");
             assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_function_name_is_part_of_its_brace_messages() {
+        let mut interner = Interner::new();
         let source = "func area {";
-        let (parser, _) = run(source);
+        let (parser, _) = run_with(interner, source);
         assert_eq!(
             messages(&parser),
             ["expected '}' to close the body of func 'area'"]
         );
+        interner = parser.interner;
 
         let source = "func area";
-        let (parser, _) = run(source);
+        let (parser, _) = run_with(interner, source);
         assert_eq!(messages(&parser)[0], "expected '{' for func 'area'");
     }
 
@@ -2290,23 +2457,27 @@ mod function_test {
 
     #[test]
     fn test_every_prefix_and_suffix_of_a_function_module_keeps_its_invariants() {
-        let mut parser = parser_for(FUNCTION_MODULE);
+        let mut interner = Interner::new();
+        let mut parser = parser_with(interner, FUNCTION_MODULE);
         let statements = read_all(&mut parser);
         assert_clean(FUNCTION_MODULE, &parser);
         assert_eq!(statements.len(), 2);
+        interner = parser.interner;
 
         for end in 0..=FUNCTION_MODULE.len() {
             if let Some(prefix) = FUNCTION_MODULE.get(..end) {
-                let mut parser = parser_for(prefix);
+                let mut parser = parser_with(interner, prefix);
                 let statements = read_all(&mut parser);
                 assert_invariants(prefix, &parser, &statements);
+                interner = parser.interner;
             }
         }
         for start in 0..=FUNCTION_MODULE.len() {
             if let Some(suffix) = FUNCTION_MODULE.get(start..) {
-                let mut parser = parser_for(suffix);
+                let mut parser = parser_with(interner, suffix);
                 let statements = read_all(&mut parser);
                 assert_invariants(suffix, &parser, &statements);
+                interner = parser.interner;
             }
         }
     }

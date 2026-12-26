@@ -509,8 +509,7 @@ deinit     = "deinit" block
 ```
 protocoldecl = "protocol" ident [ typeparams ] { "with" path [ typeargs ] }
                "{" { protomember } "}"
-protomember  = signature | method | getter       (* a body supplies a default *)
-signature    = same as member but with no block
+protomember  = { attr } ( method | getter | setter | operator )  (* no foreign; block optional: a body is a default *)
 ```
 
 ```
@@ -521,6 +520,15 @@ protocol Comparable {
 ```
 
 A protocol lists the members an implementing class must have. A member with a body is a default that the class can override. Default bodies are Proposed. The specification shows only bodiless signatures.
+
+### Protocol rules
+
+Compared with a class, a protocol:
+
+- Has no `construct`, no field and no `deinit`. These describe stored state, and a protocol has none.
+- Makes the block optional on a method, getter, setter or operator. With no block, the implementing class must supply the member. With a block, the member is a default that the class can override.
+- Cannot use `foreign`. It cannot use `static` either, unless static requirements are added. The specification does not cover them. The `method` production allows `static`, so the parser accepts it, and it needs a rule.
+- Uses `Self` in place of the class name.
 
 ## Ownership syntax
 
@@ -751,7 +759,7 @@ deinit       = "deinit" block
 
 protocoldecl = "protocol" ident [ typeparams ] { "with" path [ typeargs ] }
                "{" { protomember } "}"
-protomember  = { attr } ( method | getter | setter | operator )  (* block optional: a body is a default *)
+protomember  = { attr } ( method | getter | setter | operator )  (* no foreign; block optional: a body is a default *)
 ```
 
 ### Types

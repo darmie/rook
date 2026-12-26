@@ -41,7 +41,7 @@ impl Parser {
 
         self.skip_new_lines();
         let type_hint = if self.match_token(&Token::Colon) {
-            self.type_expression(false)
+            self.type_expression(false, false)
         } else {
             None
         };
@@ -270,6 +270,7 @@ mod var_decl_test {
 
     #[test]
     fn test_variable_names() {
+        let mut interner = Interner::new();
         for name in [
             "x",
             "X",
@@ -290,12 +291,13 @@ mod var_decl_test {
             "staticField",
         ] {
             let source = format!("var {name}");
-            let result = parse(&source);
+            let result = parse_with(interner, &source);
             assert_clean(&result);
             let found = vars(&source, &result);
             assert_eq!(found.len(), 1, "{source:?}");
             assert_eq!(found[0].name, name, "{source:?}");
             assert!(found[0].mutable, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -303,6 +305,7 @@ mod var_decl_test {
     // (`_`, `_1`, `__`) or as a field token (`_name`).
     #[test]
     fn test_a_variable_is_public_unless_its_name_starts_with_an_underscore() {
+        let mut interner = Interner::new();
         for (name, is_public) in [
             ("x", true),
             ("X", true),
@@ -318,16 +321,18 @@ mod var_decl_test {
             ("_x_y", false),
         ] {
             let source = format!("var {name}");
-            let result = parse(&source);
+            let result = parse_with(interner, &source);
             assert_clean(&result);
             let found = vars(&source, &result);
             assert_eq!(found.len(), 1, "{source:?}");
             assert_eq!(found[0].is_public, is_public, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_the_name_span_covers_only_the_name() {
+        let mut interner = Interner::new();
         for (source, span) in [
             ("var x", 4..5),
             ("var  x", 5..6),
@@ -339,15 +344,17 @@ mod var_decl_test {
             ("  var x", 6..7),
             ("#a\nvar x", 7..8),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             let found = vars(source, &result);
             assert_eq!(found.len(), 1, "{source:?}");
             assert_eq!(found[0].name_span, span, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_the_statement_span_runs_from_var_to_the_end_of_the_name() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("var x", "var x"),
             ("var  x", "var  x"),
@@ -360,9 +367,10 @@ mod var_decl_test {
             ("var x   ", "var x"),
             ("var x // c", "var x"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_texts(source, &result), [expected], "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -370,6 +378,7 @@ mod var_decl_test {
 
     #[test]
     fn test_several_variables_in_one_module() {
+        let mut interner = Interner::new();
         for (source, names) in [
             ("var x\nvar y\nvar z", vec!["x", "y", "z"]),
             ("var x\n\n\nvar y", vec!["x", "y"]),
@@ -381,15 +390,16 @@ mod var_decl_test {
             ("var x/* c */var y", vec!["x", "y"]),
             ("var x\nvar x", vec!["x", "x"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(var_names(source, &result), names, "{source:?}");
             let texts: Vec<String> = names.iter().map(|name| format!("var {name}")).collect();
             assert_eq!(module_texts(source, &result), texts, "{source:?}");
+            interner = result.interner;
         }
 
         let source = "var\tx\tvar\ty";
-        let result = parse(source);
+        let result = parse_with(interner, source);
         assert_clean(&result);
         assert_eq!(var_names(source, &result), ["x", "y"]);
         assert_eq!(module_texts(source, &result), ["var\tx", "var\ty"]);
@@ -413,6 +423,7 @@ mod var_decl_test {
 
     #[test]
     fn test_variables_and_classes_keep_source_order() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("var x\nclass A {}", vec!["var x", "class A {}"]),
             ("class A {}\nvar x", vec!["class A {}", "var x"]),
@@ -425,9 +436,10 @@ mod var_decl_test {
                 vec!["class A {}", "var x", "class B {}"],
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_texts(source, &result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -437,6 +449,7 @@ mod var_decl_test {
 
     #[test]
     fn test_attributes_attach_to_the_variable_after_them() {
+        let mut interner = Interner::new();
         for (source, names) in [
             ("#a\nvar x", vec!["a"]),
             ("#a var x", vec!["a"]),
@@ -452,11 +465,12 @@ mod var_decl_test {
             ("#a\n/// doc\nvar x", vec!["a"]),
             ("/// doc\n#a\nvar x", vec!["a"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             let found = vars(source, &result);
             assert_eq!(found.len(), 1, "{source:?}");
             assert_eq!(found[0].name, "x", "{source:?}");
             assert_eq!(found[0].attributes, names, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -473,6 +487,7 @@ mod var_decl_test {
 
     #[test]
     fn test_an_attributed_variable_span_starts_at_its_first_attribute() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("#a\nvar x", vec!["#a\nvar x"]),
             ("#a var x", vec!["#a var x"]),
@@ -482,21 +497,24 @@ mod var_decl_test {
             ("/// doc\n#a\nvar x", vec!["#a\nvar x"]),
             ("var y\n#a\nvar x", vec!["var y", "#a\nvar x"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(module_texts(source, &result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_attributes_before_a_var_without_a_name_are_dropped() {
+        let mut interner = Interner::new();
         for source in ["#a\nvar", "#a\nvar 5", "#a #b\nvar =", "#g(x)\nvar\n"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert!(result.module.is_empty(), "{source:?}");
             let name_errors = messages(&result)
                 .into_iter()
                 .filter(|message| *message == NAME_ERROR)
                 .count();
             assert_eq!(name_errors, 1, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -504,6 +522,7 @@ mod var_decl_test {
 
     #[test]
     fn test_a_missing_variable_name_is_reported_at_the_next_token() {
+        let mut interner = Interner::new();
         for (source, label) in [
             ("var 5", "5"),
             ("var =", "="),
@@ -517,10 +536,11 @@ mod var_decl_test {
             ("var\n5", "5"),
             ("var\n\n  5", "5"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [NAME_ERROR], "{source:?}");
             assert_eq!(label_texts(source, &result), [label], "{source:?}");
             assert!(result.module.is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -536,31 +556,36 @@ mod var_decl_test {
 
     #[test]
     fn test_a_missing_variable_name_at_the_end_of_input() {
+        let mut interner = Interner::new();
         for source in ["var", "var\n", "var\n\n", "var   "] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [NAME_ERROR], "{source:?}");
             assert_eq!(result.diagnostics[0].labels[0].span, 3..3, "{source:?}");
             assert!(result.module.is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_keyword_cannot_be_a_variable_name() {
+        let mut interner = Interner::new();
         for word in [
             "this", "class", "var", "let", "true", "false", "null", "in", "is", "static", "super",
             "mut", "take", "func", "foreign", "volatile", "unsafe", "if", "else", "while", "for",
             "return", "import",
         ] {
             let source = format!("var {word}");
-            let result = parse(&source);
+            let result = parse_with(interner, &source);
             assert_eq!(messages(&result), [NAME_ERROR], "{source:?}");
             assert_eq!(label_texts(&source, &result), [word], "{source:?}");
             assert!(result.module.is_empty(), "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_recovery_after_a_missing_variable_name() {
+        let mut interner = Interner::new();
         for source in [
             "var 5\nvar y",
             "var =\nvar y",
@@ -569,21 +594,24 @@ mod var_decl_test {
             "var this\nvar y",
             "var 5 var y",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [NAME_ERROR], "{source:?}");
             assert_eq!(var_names(source, &result), ["y"], "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_an_error_keeps_the_variables_around_it() {
+        let mut interner = Interner::new();
         let source = "var x\nvar 5\nvar z";
-        let result = parse(source);
+        let result = parse_with(interner, source);
         assert_eq!(messages(&result), [NAME_ERROR]);
         assert_eq!(var_names(source, &result), ["x", "z"]);
+        interner = result.interner;
 
         let source = "var x\nvar";
-        let result = parse(source);
+        let result = parse_with(interner, source);
         assert_eq!(messages(&result), [NAME_ERROR]);
         assert_eq!(result.diagnostics[0].labels[0].span, 9..9);
         assert_eq!(var_names(source, &result), ["x"]);
@@ -593,6 +621,7 @@ mod var_decl_test {
 
     #[test]
     fn test_an_initializer_is_read_after_the_equals_sign() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("var x = 42", Expr::Integer(42)),
             ("var x = 7", Expr::Integer(7)),
@@ -602,15 +631,17 @@ mod var_decl_test {
             ("var x = \"text\"", Expr::Str("text".into())),
             ("var x = \"\"", Expr::Str(String::new())),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(var_names(source, &result), ["x"], "{source:?}");
             assert_eq!(initializer_exprs(&result), [Some(expected)], "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_an_identifier_initializer() {
+        let mut interner = Interner::new();
         for name in [
             "y",
             "Y",
@@ -623,18 +654,20 @@ mod var_decl_test {
             "classes",
         ] {
             let source = format!("var x = {name}");
-            let result = parse(&source);
+            let result = parse_with(interner, &source);
             assert_clean(&result);
             let found = initializers(&result);
             assert_eq!(found.len(), 1, "{source:?}");
             let (expr, span) = found[0].expect("an initializer");
             assert!(matches!(expr, Expr::Ident(_)), "{source:?}: {expr:?}");
             assert_eq!(&source[span.clone()], name, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_the_initializer_span_covers_only_the_expression() {
+        let mut interner = Interner::new();
         for (source, text) in [
             ("var x = 42", "42"),
             ("var x=42", "42"),
@@ -647,15 +680,17 @@ mod var_decl_test {
             ("var x = 42\nvar y", "42"),
             ("var x: Int = 42", "42"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let (_, span) = initializers(&result)[0].expect("an initializer");
             assert_eq!(&source[span.clone()], text, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_whitespace_and_newlines_around_the_equals_sign() {
+        let mut interner = Interner::new();
         for source in [
             "var x=42",
             "var x =42",
@@ -671,7 +706,7 @@ mod var_decl_test {
             "var x = // c\n42",
             "var x\r\n=\r\n42",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(
                 initializer_exprs(&result),
@@ -680,11 +715,13 @@ mod var_decl_test {
             );
             let (_, span) = initializers(&result)[0].expect("an initializer");
             assert_eq!(&source[span.clone()], "42", "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_the_statement_span_runs_to_the_end_of_the_initializer() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("var x = 42", vec!["var x = 42"]),
             ("var x=42", vec!["var x=42"]),
@@ -710,14 +747,16 @@ mod var_decl_test {
             ("var x = 42\nclass A {}", vec!["var x = 42", "class A {}"]),
             ("class A {}\nvar x = 42", vec!["class A {}", "var x = 42"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_texts(source, &result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_an_initializer_may_follow_a_type_hint() {
+        let mut interner = Interner::new();
         for (source, hint, expected) in [
             ("var x: Int = 42", "Int", Expr::Integer(42)),
             ("var x:Int=42", "Int", Expr::Integer(42)),
@@ -730,10 +769,11 @@ mod var_decl_test {
             ("var x: Map<K, V> = 42", "Map<K, V>", Expr::Integer(42)),
             ("var x: ?Int = 42", "?Int", Expr::Integer(42)),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(hint_texts(source, &result), [Some(hint)], "{source:?}");
             assert_eq!(initializer_exprs(&result), [Some(expected)], "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -741,12 +781,13 @@ mod var_decl_test {
     // type hint, and the `=` starts the initializer.
     #[test]
     fn test_a_joined_closing_token_in_a_type_hint_leaves_the_equals_sign() {
+        let mut interner = Interner::new();
         for (source, hint) in [
             ("var x: A<B>= 42", "A<B>"),
             ("var x: A<B<C>>= 42", "A<B<C>>"),
             ("var x: A<B<C<D>>>= 42", "A<B<C<D>>>"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(hint_texts(source, &result), [Some(hint)], "{source:?}");
             assert_eq!(
@@ -754,11 +795,13 @@ mod var_decl_test {
                 [Some(Expr::Integer(42))],
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_the_initializer_belongs_to_its_own_variable() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("var x", vec![None]),
             ("var x: Int", vec![None]),
@@ -787,9 +830,10 @@ mod var_decl_test {
             ),
             ("class A {}\nvar x = 42", vec![Some(Expr::Integer(42))]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(initializer_exprs(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -797,6 +841,7 @@ mod var_decl_test {
     // variable, not diagnostics.
     #[test]
     fn test_an_attributed_variable_keeps_its_initializer() {
+        let mut interner = Interner::new();
         for (source, names) in [
             ("#a\nvar x = 42", vec!["a"]),
             ("#a var x = 42", vec!["a"]),
@@ -804,7 +849,7 @@ mod var_decl_test {
             ("#g(p, q = 2)\nvar x = 42", vec!["g"]),
             ("#!a\nvar x = 42", vec!["a"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             let found = vars(source, &result);
             assert_eq!(found.len(), 1, "{source:?}");
             assert_eq!(found[0].attributes, names, "{source:?}");
@@ -814,6 +859,7 @@ mod var_decl_test {
                 "{source:?}"
             );
             assert_eq!(module_texts(source, &result), [source], "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -821,6 +867,7 @@ mod var_decl_test {
 
     #[test]
     fn test_a_list_initializer_holds_its_items() {
+        let mut interner = Interner::new();
         for (source, shown) in [
             ("var x = []", "[]"),
             ("var x = [\n]", "[]"),
@@ -837,7 +884,7 @@ mod var_decl_test {
             ("var x = [\n1,\n2\n]", "[Integer(1), Integer(2)]"),
             ("var x = [()]", "[Null]"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(var_names(source, &result), ["x"], "{source:?}");
             assert_eq!(
@@ -845,11 +892,13 @@ mod var_decl_test {
                 [Some(shown.to_string())],
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_the_list_initializer_span_covers_the_brackets() {
+        let mut interner = Interner::new();
         for (source, span) in [
             ("var x = []", 8..10),
             ("var x=[1]", 6..9),
@@ -859,10 +908,11 @@ mod var_decl_test {
             ("var x = [\n]", 8..11),
             ("var x: Array<Int> = [1, 2]", 20..26),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let (_, found) = initializers(&result)[0].expect("an initializer");
             assert_eq!(*found, span, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -881,6 +931,7 @@ mod var_decl_test {
 
     #[test]
     fn test_the_statement_span_covers_a_list_initializer() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("var x = []", vec!["var x = []"]),
             ("var x = [1, 2, 3]", vec!["var x = [1, 2, 3]"]),
@@ -903,14 +954,16 @@ mod var_decl_test {
             ),
             ("var x = [1]\nclass A {}", vec!["var x = [1]", "class A {}"]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(module_texts(source, &result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_list_initializer_belongs_to_its_own_variable() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             (
                 "var x = [1]\nvar y = [2, 3]",
@@ -927,18 +980,20 @@ mod var_decl_test {
                 vec![Some("[]"), Some("Integer(42)")],
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let expected: Vec<Option<String>> = expected
                 .into_iter()
                 .map(|shown| shown.map(str::to_string))
                 .collect();
             assert_eq!(initializer_shown(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_list_initializer_may_follow_a_type_hint() {
+        let mut interner = Interner::new();
         for (source, hint, shown) in [
             (
                 "var x: Array<Int> = [1, 2]",
@@ -949,7 +1004,7 @@ mod var_decl_test {
             ("var x: List<Num>= [1]", "List<Num>", "[Integer(1)]"),
             ("var x: A<B<C>>= []", "A<B<C>>", "[]"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(hint_texts(source, &result), [Some(hint)], "{source:?}");
             assert_eq!(
@@ -957,6 +1012,7 @@ mod var_decl_test {
                 [Some(shown.to_string())],
                 "{source:?}"
             );
+            interner = result.interner;
         }
     }
 
@@ -964,6 +1020,7 @@ mod var_decl_test {
 
     #[test]
     fn test_an_unclosed_list_initializer_is_reported() {
+        let mut interner = Interner::new();
         for (source, shown, label, statement) in [
             ("var x = [", "[]", "", "var x = ["),
             (
@@ -974,7 +1031,7 @@ mod var_decl_test {
             ),
             ("var x = [1 2]", "[Integer(1)]", "2", "var x = [1"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [LIST_ERROR], "{source:?}");
             assert_eq!(label_texts(source, &result), [label], "{source:?}");
             assert_eq!(
@@ -983,6 +1040,7 @@ mod var_decl_test {
                 "{source:?}"
             );
             assert_eq!(module_texts(source, &result)[0], statement, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1004,6 +1062,7 @@ mod var_decl_test {
 
     #[test]
     fn test_a_missing_expression_after_the_equals_sign_is_reported() {
+        let mut interner = Interner::new();
         for (source, label) in [
             ("var x =", "var x ="),
             ("var x = ", "var x ="),
@@ -1014,32 +1073,36 @@ mod var_decl_test {
             ("var x: Int =", "var x: Int ="),
             ("var x: Array<Int> = )", "var x: Array<Int> ="),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [EXPRESSION_ERROR], "{source:?}");
             assert_eq!(label_texts(source, &result), [label], "{source:?}");
             assert_eq!(var_names(source, &result), ["x"], "{source:?}");
             assert_eq!(initializer_exprs(&result), [None], "{source:?}");
+            interner = result.interner;
         }
     }
 
     // The error and the statement end at the `=`, not at the newline after it.
     #[test]
     fn test_the_missing_expression_label_stops_at_the_equals_sign() {
+        let mut interner = Interner::new();
         for (source, label) in [
             ("var x =\n", "var x ="),
             ("var x =\n\n", "var x ="),
             ("var x =\nvar y", "var x ="),
             ("var x: Int =\n", "var x: Int ="),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [EXPRESSION_ERROR], "{source:?}");
             assert_eq!(label_texts(source, &result), [label], "{source:?}");
             assert_eq!(module_texts(source, &result)[0], label, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_recovery_after_a_missing_expression() {
+        let mut interner = Interner::new();
         for (source, names, expected) in [
             ("var x = )\nvar y", vec!["x", "y"], vec![None, None]),
             ("var x =\nvar y", vec!["x", "y"], vec![None, None]),
@@ -1060,10 +1123,11 @@ mod var_decl_test {
                 vec![Some(Expr::Integer(42)), None, Some(Expr::Integer(7))],
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result), [EXPRESSION_ERROR], "{source:?}");
             assert_eq!(var_names(source, &result), names, "{source:?}");
             assert_eq!(initializer_exprs(&result), expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1073,6 +1137,7 @@ mod var_decl_test {
     // declarations with their own names, attributes and spans.
     #[test]
     fn test_every_pair_of_variable_declarations() {
+        let mut interner = Interner::new();
         let prefixes: [(&str, usize); 5] = [
             ("", 0),
             ("#a\n", 1),
@@ -1098,7 +1163,7 @@ mod var_decl_test {
             for (second, second_name, second_count) in &forms {
                 for separator in separators {
                     let source = format!("{first}{separator}{second}");
-                    let result = parse(&source);
+                    let result = parse_with(interner, &source);
                     if *first_count == 0 && *second_count == 0 {
                         assert_clean(&result);
                     }
@@ -1118,6 +1183,7 @@ mod var_decl_test {
                         assert!(var.mutable, "{source:?}");
                         assert_eq!(var.is_public, !var.name.starts_with('_'), "{source:?}");
                     }
+                    interner = result.interner;
                 }
             }
         }
@@ -1127,6 +1193,7 @@ mod var_decl_test {
 
     #[test]
     fn test_parse_never_panics_on_cut_variable_modules() {
+        let mut interner = Interner::new();
         const MODULE: &str =
             "#a\n#b = [1, 2]\nvar x\n/// doc\nvar\ny // c\n#g(p, q = 2) var _z\nvar  w\r\nvar";
         for index in 0..=MODULE.len() {
@@ -1134,8 +1201,9 @@ mod var_decl_test {
                 continue;
             }
             for source in [&MODULE[..index], &MODULE[index..]] {
-                let result = parse(source);
+                let result = parse_with(interner, source);
                 assert_module_invariants(source, &result);
+                interner = result.interner;
             }
         }
     }
@@ -1165,14 +1233,16 @@ mod var_decl_test {
 
     #[test]
     fn test_parse_never_panics_on_cut_initializer_modules() {
+        let mut interner = Interner::new();
         const MODULE: &str = "#a\nvar x = 42\nvar y: Array<Int>= \"s\"\nvar z =\nvar w = y // c\r\n#g(p) var _v = 0x1F\nvar u: A<B<C>>=";
         for index in 0..=MODULE.len() {
             if !MODULE.is_char_boundary(index) {
                 continue;
             }
             for source in [&MODULE[..index], &MODULE[index..]] {
-                let result = parse(source);
+                let result = parse_with(interner, source);
                 assert_module_invariants(source, &result);
+                interner = result.interner;
             }
         }
     }
@@ -1202,14 +1272,16 @@ mod var_decl_test {
 
     #[test]
     fn test_parse_never_panics_on_cut_list_initializer_modules() {
+        let mut interner = Interner::new();
         const MODULE: &str = "#a\nvar x = [1, [2], \"s\"]\nvar y: A<B>= [\n]\nvar z = [1 2]\nvar w = [()]\nvar v = [";
         for index in 0..=MODULE.len() {
             if !MODULE.is_char_boundary(index) {
                 continue;
             }
             for source in [&MODULE[..index], &MODULE[index..]] {
-                let result = parse(source);
+                let result = parse_with(interner, source);
                 assert_module_invariants(source, &result);
+                interner = result.interner;
             }
         }
     }

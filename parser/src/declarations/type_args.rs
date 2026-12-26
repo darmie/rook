@@ -16,7 +16,7 @@ impl Parser {
 
         // <
         if self.match_token(&Token::Lt) {
-            let r#type = self.type_expression(true);
+            let r#type = self.type_expression(true, false);
             if let Some(type_) = r#type {
                 type_args.push(type_);
             } else {
@@ -38,7 +38,7 @@ impl Parser {
                     );
                 }
 
-                let r#type = self.type_expression(true);
+                let r#type = self.type_expression(true, false);
                 if let Some(type_) = r#type {
                     type_args.push(type_);
                 }
@@ -129,22 +129,26 @@ impl Parser {
 #[cfg(test)]
 mod type_args_test {
     use crate::ast::Type;
-    use crate::parser_tests::{arg_spans, assert_clean, class_decls, messages, parent_of, parse};
-    use rook_common::Spanned;
+    use crate::parser_tests::{
+        arg_spans, assert_clean, class_decls, messages, parent_of, parse, parse_with,
+    };
+    use rook_common::{Spanned, interner::Interner};
 
     // ---- Type arguments ----
 
     #[test]
     fn test_type_argument_counts() {
+        let mut interner = Interner::new();
         for (source, count) in [
             ("class A {}", 0),
             ("class A<T> {}", 1),
             ("class A<K, V> {}", 2),
             ("class A<X, Y, Z> {}", 3),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(class_decls(&result)[0].type_args.len(), count, "{source}");
+            interner = result.interner;
         }
     }
 
@@ -162,62 +166,72 @@ mod type_args_test {
 
     #[test]
     fn test_type_arguments_may_wrap_lines() {
+        let mut interner = Interner::new();
         for source in [
             "class Map<\nK, V> {}",
             "class Map<K, V\n> {}",
             "class Map<K, V>\n{}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             assert_eq!(class_decls(&result)[0].type_args.len(), 2, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_type_argument_errors() {
+        let mut interner = Interner::new();
         for (source, first) in [
             ("class A<> {}", "expected type argument"),
             ("class A<", "expected type argument"),
             ("class A<K V> {}", "expected '>'"),
             ("class A<K", "expected '>'"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], first, "{source}");
             assert_eq!(class_decls(&result).len(), 1, "{source}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_trailing_comma_in_type_arguments_is_allowed() {
+        let mut interner = Interner::new();
         for (source, spans) in [
             ("class A<K,> {}", vec![8..9]),
             ("class A<K, V,> {}", vec![8..9, 11..12]),
             ("class A<K,\n> {}", vec![8..9]),
             ("class A<K,\n\n> {}", vec![8..9]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(arg_spans(&decls[0].type_args), spans, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_leading_comma_in_type_arguments_is_an_error() {
+        let mut interner = Interner::new();
         for source in ["class A<,K> {}", "class A<,,K> {}", "class A<,> {}"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], "expected type argument", "{source}");
             assert_eq!(class_decls(&result).len(), 1, "{source}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_doubled_comma_in_type_arguments_is_an_error() {
+        let mut interner = Interner::new();
         for source in ["class A<K,,L> {}", "class A<K,,> {}"] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], "expected type argument", "{source}");
             assert_eq!(result.diagnostics[0].labels[0].span, 10..11, "{source}");
             assert_eq!(class_decls(&result).len(), 1, "{source}");
+            interner = result.interner;
         }
     }
 
@@ -284,15 +298,17 @@ mod type_args_test {
 
     #[test]
     fn test_superclass_type_arguments_may_wrap_lines() {
+        let mut interner = Interner::new();
         for source in [
             "class Dog is Animal<\nT> {}",
             "class Dog is Animal<T\n> {}",
             "class Dog is Animal<T>\n{}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(parent_of(decls[0]).type_args.len(), 1, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -309,22 +325,25 @@ mod type_args_test {
 
     #[test]
     fn test_superclass_span_covers_its_type_arguments() {
+        let mut interner = Interner::new();
         for (source, expected) in [
             ("class Dog is Animal {}", 13..19),
             ("class Dog is Animal<T> {}", 13..22),
             ("class Pair is Tuple<A, B> {}", 14..25),
             ("class Dog is Animal<T>\n{}", 13..22),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             let span = decls[0].parent.as_ref().expect("superclass").1.clone();
             assert_eq!(span, expected, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_superclass_type_argument_errors() {
+        let mut interner = Interner::new();
         for (source, first) in [
             ("class Dog is Animal<> {}", "expected type argument"),
             ("class Dog is Animal<", "expected type argument"),
@@ -332,11 +351,12 @@ mod type_args_test {
             ("class Dog is Animal<T {}", "expected '>'"),
             ("class Dog is Animal<T", "expected '>'"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], first, "{source}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source}");
             assert!(decls[0].parent.is_some(), "{source}");
+            interner = result.interner;
         }
     }
 
@@ -376,12 +396,13 @@ mod type_args_test {
 
     #[test]
     fn test_parse_never_panics_on_cut_generic_class_headers() {
+        let mut interner = Interner::new();
         let source = "foreign class Box<K, V> is Container<K, V> {\n}\nclass Dog is Animal<T> {}\n";
         for end in 0..=source.len() {
-            let _ = parse(&source[..end]);
+            interner = parse_with(interner, &source[..end]).interner;
         }
         for start in 0..=source.len() {
-            let _ = parse(&source[start..]);
+            interner = parse_with(interner, &source[start..]).interner;
         }
     }
 
@@ -399,6 +420,7 @@ mod type_args_test {
 
     #[test]
     fn test_a_class_header_accepts_a_constant_type_argument() {
+        let mut interner = Interner::new();
         for (source, span, value) in [
             ("class A<1> {}", 8..9, "Integer(1)"),
             ("class A<2.5> {}", 8..11, "Num(2.5)"),
@@ -406,16 +428,18 @@ mod type_args_test {
             ("class A<true> {}", 8..12, "Bool(true)"),
             ("class A<false> {}", 8..13, "Bool(false)"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(arg_spans(&decls[0].type_args), vec![span], "{source}");
             assert_eq!(kinds(&decls[0].type_args), vec![value], "{source}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_constants_and_types_mix_in_a_class_header() {
+        let mut interner = Interner::new();
         for (source, spans, values) in [
             (
                 "class A<T, 8> {}",
@@ -438,25 +462,28 @@ mod type_args_test {
                 vec!["type", "Bool(true)", "type"],
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(arg_spans(&decls[0].type_args), spans, "{source}");
             assert_eq!(kinds(&decls[0].type_args), values, "{source}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_a_trailing_comma_after_a_constant_is_allowed() {
+        let mut interner = Interner::new();
         for (source, spans) in [
             ("class A<1,> {}", vec![8..9]),
             ("class A<\"x\", true,> {}", vec![8..11, 13..17]),
             ("class A<1,\n> {}", vec![8..9]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(arg_spans(&decls[0].type_args), spans, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -505,6 +532,7 @@ mod type_args_test {
 
     #[test]
     fn test_a_superclass_accepts_constant_type_arguments() {
+        let mut interner = Interner::new();
         for (source, spans, values, parent_span) in [
             (
                 "class Dog is Animal<1> {}",
@@ -519,7 +547,7 @@ mod type_args_test {
                 13..30,
             ),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             let parent = parent_of(decls[0]);
@@ -527,6 +555,7 @@ mod type_args_test {
             assert_eq!(kinds(&parent.type_args), values, "{source}");
             assert_eq!(decls[0].parent.as_ref().unwrap().1, parent_span, "{source}");
             assert!(decls[0].type_args.is_empty(), "{source}");
+            interner = result.interner;
         }
     }
 
@@ -545,6 +574,7 @@ mod type_args_test {
 
     #[test]
     fn test_constant_type_argument_errors() {
+        let mut interner = Interner::new();
         for (source, first) in [
             ("class A<1 2> {}", "expected '>'"),
             ("class A<\"x\" \"y\"> {}", "expected '>'"),
@@ -553,36 +583,40 @@ mod type_args_test {
             ("class A<\"x\"", "expected '>'"),
             ("class A<true", "expected '>'"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], first, "{source}");
             assert_eq!(class_decls(&result).len(), 1, "{source}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_superclass_constant_type_argument_errors() {
+        let mut interner = Interner::new();
         for (source, first) in [
             ("class Dog is Animal<1 2> {}", "expected '>'"),
             ("class Dog is Animal<\"x\" \"y\"> {}", "expected '>'"),
             ("class Dog is Animal<1", "expected '>'"),
             ("class Dog is Animal<true", "expected '>'"),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_eq!(messages(&result)[0], first, "{source}");
             let decls = class_decls(&result);
             assert_eq!(decls.len(), 1, "{source}");
             assert!(decls[0].parent.is_some(), "{source}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_parse_never_panics_on_cut_constant_class_headers() {
+        let mut interner = Interner::new();
         let source = "class A<1, \"x\", true> is B<8, false> {}\nclass C<2.5> {}\n";
         for end in 0..=source.len() {
-            let _ = parse(&source[..end]);
+            interner = parse_with(interner, &source[..end]).interner;
         }
         for start in 0..=source.len() {
-            let _ = parse(&source[start..]);
+            interner = parse_with(interner, &source[start..]).interner;
         }
     }
 
@@ -590,6 +624,7 @@ mod type_args_test {
 
     #[test]
     fn test_a_class_header_accepts_bounds() {
+        let mut interner = Interner::new();
         for (source, spans) in [
             ("class A<T: Comparable> {}", vec![8..21]),
             (
@@ -598,7 +633,7 @@ mod type_args_test {
             ),
             ("class A<T: Comparable> is B<T> {}", vec![8..21]),
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let decls = class_decls(&result);
             assert_eq!(arg_spans(&decls[0].type_args), spans, "{source}");
@@ -609,6 +644,7 @@ mod type_args_test {
                     .all(|(ty, _)| matches!(ty, Type::Bound { .. })),
                 "{source}"
             );
+            interner = result.interner;
         }
     }
 
@@ -624,14 +660,16 @@ mod type_args_test {
     // The reference allows any name before the colon of a bound.
     #[test]
     fn test_a_class_bound_name_may_be_longer_than_one_letter() {
+        let mut interner = Interner::new();
         for source in [
             "class A<Item: Comparable> {}",
             "class A<Key: Hashable, Value> {}",
         ] {
-            let result = parse(source);
+            let result = parse_with(interner, source);
             assert_clean(&result);
             let args = &class_decls(&result)[0].type_args;
             assert!(matches!(args[0].0, Type::Bound { .. }), "{source}");
+            interner = result.interner;
         }
     }
 }

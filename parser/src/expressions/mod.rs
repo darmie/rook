@@ -159,7 +159,13 @@ mod expression_test {
 
     /// Runs `parse_expression` once and returns the parser with the result.
     fn run(source: &str) -> (Parser, Option<Spanned<Expr>>) {
-        let mut parser = parser_for(source);
+        run_with(Interner::new(), source)
+    }
+
+    /// Like `run`, with an interner the caller supplies. The parser holds it
+    /// afterwards.
+    fn run_with(interner: Interner, source: &str) -> (Parser, Option<Spanned<Expr>>) {
+        let mut parser = parser_with(interner, source);
         let expr = parser.parse_expression();
         (parser, expr)
     }
@@ -216,12 +222,7 @@ mod expression_test {
 
     /// Reads expressions to the end of input, skipping one token after each
     /// `None`.
-    fn read_through(source: &str) -> Vec<Spanned<Expr>> {
-        read_through_with(Interner::new(), source).0
-    }
-
-    /// `read_through` with an interner the caller supplies and gets back.
-    fn read_through_with(interner: Interner, source: &str) -> (Vec<Spanned<Expr>>, Interner) {
+    fn read_through(interner: Interner, source: &str) -> (Vec<Spanned<Expr>>, Interner) {
         let mut parser = parser_with(interner, source);
         let mut found = Vec::new();
         while !parser.is_at_end() {
@@ -254,6 +255,7 @@ mod expression_test {
 
     #[test]
     fn test_an_identifier_is_an_expression() {
+        let mut interner = Interner::new();
         for name in [
             "x",
             "y",
@@ -266,12 +268,13 @@ mod expression_test {
             "trueish",
             "classes",
         ] {
-            let (parser, expr) = run(name);
+            let (parser, expr) = run_with(interner, name);
             let (expr, span) = expr.expect(name);
             assert!(matches!(expr, Expr::Ident(_)), "{name}: {expr:?}");
             assert_eq!(span, 0..name.len(), "{name}");
             assert_eq!(parser.curr_pos, 1, "{name}");
             assert!(parser.diagnostics.is_empty(), "{name}");
+            interner = parser.interner;
         }
     }
 
@@ -279,6 +282,7 @@ mod expression_test {
 
     #[test]
     fn test_a_string_is_an_expression() {
+        let mut interner = Interner::new();
         for (source, value) in [
             ("\"text\"", "text"),
             ("\"\"", ""),
@@ -287,7 +291,7 @@ mod expression_test {
             ("\"x // y\"", "x // y"),
             ("\"1\"", "1"),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(
                 expr,
                 Some((Expr::Str(value.into()), 0..source.len())),
@@ -295,6 +299,7 @@ mod expression_test {
             );
             assert_eq!(parser.curr_pos, 1, "{source}");
             assert!(parser.diagnostics.is_empty(), "{source}");
+            interner = parser.interner;
         }
     }
 
@@ -302,6 +307,7 @@ mod expression_test {
 
     #[test]
     fn test_a_whole_number_is_an_integer() {
+        let mut interner = Interner::new();
         for (source, value) in [
             ("0", 0),
             ("1", 1),
@@ -314,7 +320,7 @@ mod expression_test {
             ("0x0", 0),
             ("0xFFFFFFFFFFFFFFFF", u64::MAX),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(
                 expr,
                 Some((Expr::Integer(value), 0..source.len())),
@@ -322,11 +328,13 @@ mod expression_test {
             );
             assert_eq!(parser.curr_pos, 1, "{source}");
             assert!(parser.diagnostics.is_empty(), "{source}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_number_with_a_fraction_or_an_exponent_is_a_float() {
+        let mut interner = Interner::new();
         for (source, value) in [
             ("0.0", 0.0),
             ("1.0", 1.0),
@@ -337,22 +345,24 @@ mod expression_test {
             ("1e+2", 100.0),
             ("2.5E-2", 0.025),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr, Some((Expr::Num(value), 0..source.len())), "{source}");
             assert_eq!(parser.curr_pos, 1, "{source}");
             assert!(parser.diagnostics.is_empty(), "{source}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_a_number_too_large_for_64_bits_is_reported() {
+        let mut interner = Interner::new();
         for source in [
             "18446744073709551616",
             "99999999999999999999",
             "0x10000000000000000",
             "0xFFFFFFFFFFFFFFFFF",
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr, None, "{source}");
             assert_eq!(parser.diagnostics.len(), 1, "{source}");
             let diagnostic = &parser.diagnostics[0];
@@ -365,6 +375,7 @@ mod expression_test {
             );
             assert_eq!(diagnostic.labels[0].span, 0..source.len(), "{source}");
             assert_eq!(parser.curr_pos, 1, "{source}");
+            interner = parser.interner;
         }
     }
 
@@ -383,10 +394,12 @@ mod expression_test {
 
     #[test]
     fn test_null_is_an_expression() {
+        let mut interner = Interner::new();
         for (source, span) in [("null", 0..4), ("\nnull", 1..5), ("null x", 0..4)] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr, Some((Expr::Null, span)), "{source:?}");
             assert!(parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -394,6 +407,7 @@ mod expression_test {
 
     #[test]
     fn test_a_list_holds_the_expressions_between_the_brackets() {
+        let mut interner = Interner::new();
         for (source, shown) in [
             ("[]", "[]"),
             ("[ ]", "[]"),
@@ -410,12 +424,13 @@ mod expression_test {
             ("[1,\n]", "[Integer(1)]"),
             ("[null]", "[Null]"),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (expr, span) = expr.expect(source);
             assert_eq!(describe(&expr), shown, "{source:?}");
             assert_eq!(span, 0..source.len(), "{source:?}");
             assert!(parser.is_at_end(), "{source:?}");
             assert!(parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -458,19 +473,21 @@ mod expression_test {
 
     #[test]
     fn test_a_list_without_a_closing_bracket_is_reported() {
+        let mut interner = Interner::new();
         for (source, shown, span, label) in [
             ("[", "[]", 0..1, ""),
             ("[1, 2", "[Integer(1), Integer(2)]", 0..5, ""),
             ("[1 2]", "[Integer(1)]", 0..2, "2"),
             ("[)]", "[]", 0..1, ")"),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (expr, found) = expr.expect(source);
             assert_eq!(describe(&expr), shown, "{source:?}");
             assert_eq!(found, span, "{source:?}");
             assert_eq!(messages(&parser), [LIST_ERROR], "{source:?}");
             let label_span = parser.diagnostics[0].labels[0].span.clone();
             assert_eq!(&source[label_span], label, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -489,6 +506,7 @@ mod expression_test {
 
     #[test]
     fn test_parentheses_wrap_the_expression_inside() {
+        let mut interner = Interner::new();
         for (source, shown) in [
             ("(x)", "(ident)"),
             ("( x )", "(ident)"),
@@ -501,26 +519,29 @@ mod expression_test {
             ("([1])", "([Integer(1)])"),
             ("[(1), (2)]", "[(Integer(1)), (Integer(2))]"),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (expr, span) = expr.expect(source);
             assert_eq!(describe(&expr), shown, "{source:?}");
             assert_eq!(span, 0..source.len(), "{source:?}");
             assert!(parser.is_at_end(), "{source:?}");
             assert!(parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_the_inner_expression_of_parentheses_has_its_own_span() {
-        let (_, expr) = run("( x )");
+        let mut interner = Interner::new();
+        let (parser, expr) = run_with(interner, "( x )");
         let (expr, span) = expr.expect("a group");
         assert_eq!(span, 0..5);
         let Expr::Paren(inner) = expr else {
             panic!("expected parentheses, got {expr:?}");
         };
         assert_eq!(inner.1, 2..3);
+        interner = parser.interner;
 
-        let (_, expr) = run("((x))");
+        let (_, expr) = run_with(interner, "((x))");
         let (expr, span) = expr.expect("a group");
         assert_eq!(span, 0..5);
         let Expr::Paren(inner) = expr else {
@@ -549,14 +570,16 @@ mod expression_test {
 
     #[test]
     fn test_parentheses_without_a_closing_one_are_reported() {
+        let mut interner = Interner::new();
         for (source, span, label) in [("(x", 0..2, ""), ("(x y)", 0..2, "y")] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (expr, found) = expr.expect(source);
             assert_eq!(describe(&expr), "(ident)", "{source:?}");
             assert_eq!(found, span, "{source:?}");
             assert_eq!(messages(&parser), ["expected ')'"], "{source:?}");
             let label_span = parser.diagnostics[0].labels[0].span.clone();
             assert_eq!(&source[label_span], label, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -564,6 +587,7 @@ mod expression_test {
 
     #[test]
     fn test_a_map_holds_the_entries_between_the_braces() {
+        let mut interner = Interner::new();
         for (source, shown) in [
             ("{\"x\": 1}", "{\"x\": Integer(1)}"),
             (
@@ -591,28 +615,32 @@ mod expression_test {
             ),
             ("({\"a\": 1})", "({\"a\": Integer(1)})"),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (expr, _) = expr.expect(source);
             assert_eq!(describe(&expr), shown, "{source:?}");
             assert!(parser.is_at_end(), "{source:?}");
             assert!(parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
     // `{}` is the empty map.
     #[test]
     fn test_an_empty_map_has_no_entries() {
+        let mut interner = Interner::new();
         for source in ["{}", "{ }", "{\n}", "{\n\n}"] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (expr, _) = expr.expect(source);
             assert_eq!(describe(&expr), "{}", "{source:?}");
             assert!(parser.is_at_end(), "{source:?}");
             assert!(parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_the_key_of_a_map_can_be_any_expression() {
+        let mut interner = Interner::new();
         for (source, shown) in [
             ("{x: 1}", "{ident: Integer(1)}"),
             ("{1: \"a\"}", "{Integer(1): Str(\"a\")}"),
@@ -633,11 +661,12 @@ mod expression_test {
                 "{ident: Integer(1), ident: Integer(2)}",
             ),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (expr, _) = expr.expect(source);
             assert_eq!(describe(&expr), shown, "{source:?}");
             assert!(parser.is_at_end(), "{source:?}");
             assert!(parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -657,8 +686,9 @@ mod expression_test {
     // The first diagnostic covers the `{`, the last token read.
     #[test]
     fn test_a_map_entry_without_a_key_is_reported() {
+        let mut interner = Interner::new();
         for source in ["{: 1}", "{=: 1}", "{,: 1}"] {
-            let (parser, _) = run(source);
+            let (parser, _) = run_with(interner, source);
             let found = messages(&parser);
             assert_eq!(
                 found[0], "invalid key expression for Map literal",
@@ -666,12 +696,14 @@ mod expression_test {
             );
             let label = parser.diagnostics[0].labels[0].span.clone();
             assert_eq!(&source[label], "{", "{source:?}");
+            interner = parser.interner;
         }
     }
 
     // The span runs from the `{` to the `}`.
     #[test]
     fn test_the_span_of_a_brace_literal_covers_both_braces() {
+        let mut interner = Interner::new();
         for (source, span) in [
             ("{}", 0..2),
             ("{ }", 0..3),
@@ -681,8 +713,9 @@ mod expression_test {
             ("{\"a\": [1, 2]}", 0..13),
             ("\n{\"x\": 1}", 1..9),
         ] {
-            let (_, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr.map(|(_, found)| found), Some(span), "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -721,25 +754,28 @@ mod expression_test {
 
     #[test]
     fn test_a_map_without_a_closing_brace_is_reported() {
+        let mut interner = Interner::new();
         for (source, shown, span, label) in [
             ("{\"x\": 1", "{\"x\": Integer(1)}", 0..7, ""),
             ("{\"x\": 1 \"y\": 2}", "{\"x\": Integer(1)}", 0..7, "\"y\""),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (expr, found) = expr.expect(source);
             assert_eq!(describe(&expr), shown, "{source:?}");
             assert_eq!(found, span, "{source:?}");
             assert_eq!(messages(&parser), ["expected '}'"], "{source:?}");
             let label_span = parser.diagnostics[0].labels[0].span.clone();
             assert_eq!(&source[label_span], label, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     // The label covers the `:`. A later entry is left out of the map.
     #[test]
     fn test_a_map_entry_without_a_value_is_reported() {
+        let mut interner = Interner::new();
         for source in ["{\"x\": }", "{\"x\":}", "{\"a\": 1, \"b\": }"] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert!(expr.is_some(), "{source:?}");
             assert_eq!(
                 messages(&parser),
@@ -748,15 +784,17 @@ mod expression_test {
             );
             let label = parser.diagnostics[0].labels[0].span.clone();
             assert_eq!(&source[label], ":", "{source:?}");
+            interner = parser.interner;
         }
 
-        let (_, expr) = run("{\"a\": 1, \"b\": }");
+        let (_, expr) = run_with(interner, "{\"a\": 1, \"b\": }");
         let (expr, _) = expr.expect("a map");
         assert_eq!(describe(&expr), "{\"a\": Integer(1)}");
     }
 
     #[test]
     fn test_a_number_that_is_too_large_as_a_map_value_leaves_the_entry_out() {
+        let mut interner = Interner::new();
         for (source, shown) in [
             (
                 "{\"a\": 1, \"b\": 99999999999999999999}",
@@ -768,7 +806,7 @@ mod expression_test {
             ),
             ("{\"a\": 1, 99999999999999999999: 2}", "{\"a\": Integer(1)}"),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (expr, _) = expr.expect(source);
             assert_eq!(describe(&expr), shown, "{source:?}");
             let found = messages(&parser);
@@ -776,17 +814,19 @@ mod expression_test {
                 found[0].starts_with("Cannot parse"),
                 "{source:?}: {found:?}"
             );
+            interner = parser.interner;
         }
 
         // In the first entry the number is reported by the number parser.
         for source in ["{\"a\": 99999999999999999999}", "{99999999999999999999: 1}"] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert!(expr.is_some(), "{source:?}");
             let found = messages(&parser);
             assert!(
                 found[0].starts_with("Cannot parse"),
                 "{source:?}: {found:?}"
             );
+            interner = parser.interner;
         }
     }
 
@@ -795,6 +835,7 @@ mod expression_test {
     // `()` is the same value as `null`, and it covers both parentheses.
     #[test]
     fn test_empty_parentheses_are_null() {
+        let mut interner = Interner::new();
         for (source, span) in [
             ("()", 0..2),
             ("( )", 0..3),
@@ -804,29 +845,33 @@ mod expression_test {
             ("\n()", 1..3),
             ("  ()", 2..4),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr, Some((Expr::Null, span)), "{source:?}");
             assert!(parser.is_at_end(), "{source:?}");
             assert!(parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_empty_parentheses_leave_the_tokens_after_them_unread() {
+        let mut interner = Interner::new();
         for (source, span, next) in [
             ("() x", 0..2, Some("x")),
             ("( ) x", 0..3, Some("x")),
             ("()\ny", 0..2, Some("\n")),
             ("()", 0..2, None),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr, Some((Expr::Null, span)), "{source:?}");
             assert_eq!(next_text(&parser), next, "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_empty_parentheses_inside_other_expressions() {
+        let mut interner = Interner::new();
         for (source, shown, span) in [
             ("(())", "(Null)", 0..4),
             ("((()))", "((Null))", 0..6),
@@ -834,11 +879,12 @@ mod expression_test {
             ("[(), 1]", "[Null, Integer(1)]", 0..7),
             ("[1, ()]", "[Integer(1), Null]", 0..7),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (expr, found) = expr.expect(source);
             assert_eq!(describe(&expr), shown, "{source:?}");
             assert_eq!(found, span, "{source:?}");
             assert!(parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -848,6 +894,7 @@ mod expression_test {
     // the `(`, so the group is an invalid expression. The label covers the `(`.
     #[test]
     fn test_parentheses_around_something_that_is_not_an_expression_are_invalid() {
+        let mut interner = Interner::new();
         for (source, open) in [
             ("(", 0..1),
             ("(,)", 0..1),
@@ -856,12 +903,13 @@ mod expression_test {
             ("\n(,)", 1..2),
             ("  (=)", 2..3),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr, None, "{source:?}");
             assert_eq!(messages(&parser), ["invalid expression"], "{source:?}");
             let label = parser.diagnostics[0].labels[0].span.clone();
             assert_eq!(label, open, "{source:?}");
             assert_eq!(&source[label], "(", "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -869,18 +917,21 @@ mod expression_test {
     // the label still covers the `(`.
     #[test]
     fn test_the_invalid_expression_label_is_the_open_parenthesis_not_a_newline() {
+        let mut interner = Interner::new();
         for source in ["(\n,)", "(\n\n=)", "(\r\n])"] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr, None, "{source:?}");
             assert_eq!(messages(&parser), ["invalid expression"], "{source:?}");
             let label = parser.diagnostics[0].labels[0].span.clone();
             assert_eq!(&source[label], "(", "{source:?}");
+            interner = parser.interner;
         }
     }
 
     // The `(` is read and the token that is not an expression is left.
     #[test]
     fn test_the_token_after_an_invalid_group_is_left_unread() {
+        let mut interner = Interner::new();
         for (source, next) in [
             ("(,)", Some(",")),
             ("(, x)", Some(",")),
@@ -888,9 +939,10 @@ mod expression_test {
             ("(]", Some("]")),
             ("(", None),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr, None, "{source:?}");
             assert_eq!(next_text(&parser), next, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -907,6 +959,7 @@ mod expression_test {
 
     #[test]
     fn test_newlines_before_an_expression_are_skipped() {
+        let mut interner = Interner::new();
         for (source, text) in [
             ("\nx", "x"),
             ("\n\n  x", "x"),
@@ -915,15 +968,17 @@ mod expression_test {
             ("\n\"s\"", "\"s\""),
             ("// c\nx", "x"),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (_, span) = expr.expect(source);
             assert_eq!(&source[span], text, "{source:?}");
             assert!(parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_one_expression_is_read_and_the_rest_is_left() {
+        let mut interner = Interner::new();
         for (source, text, next) in [
             ("x y", "x", Some("y")),
             ("x.y", "x", Some(".")),
@@ -935,10 +990,11 @@ mod expression_test {
             ("x", "x", None),
             ("x // c", "x", None),
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             let (_, span) = expr.expect(source);
             assert_eq!(&source[span], text, "{source:?}");
             assert_eq!(next_text(&parser), next, "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -981,13 +1037,15 @@ mod expression_test {
 
     #[test]
     fn test_a_token_that_cannot_start_an_expression_gives_none_and_stays_unread() {
+        let mut interner = Interner::new();
         for source in [
             ")", "}", "]", ",", "=", ".", ":", "class", "var", "import", "else",
         ] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr, None, "{source}");
             assert_eq!(parser.curr_pos, 0, "{source}");
             assert!(parser.diagnostics.is_empty(), "{source}");
+            interner = parser.interner;
         }
     }
 
@@ -995,21 +1053,25 @@ mod expression_test {
     // caller that reads the previous token sees the newline.
     #[test]
     fn test_newlines_before_a_non_expression_are_read() {
+        let mut interner = Interner::new();
         for (source, newlines) in [("\n)", 1), ("\n\n)", 2)] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr, None, "{source:?}");
             assert_eq!(parser.curr_pos, newlines, "{source:?}");
             assert_eq!(next_text(&parser), Some(")"), "{source:?}");
+            interner = parser.interner;
         }
     }
 
     #[test]
     fn test_empty_input_and_blank_input_give_none() {
+        let mut interner = Interner::new();
         for source in ["", " ", "\n", "\n\n  \n", "// c"] {
-            let (parser, expr) = run(source);
+            let (parser, expr) = run_with(interner, source);
             assert_eq!(expr, None, "{source:?}");
             assert!(parser.is_at_end(), "{source:?}");
             assert!(parser.diagnostics.is_empty(), "{source:?}");
+            interner = parser.interner;
         }
     }
 
@@ -1042,7 +1104,7 @@ mod expression_test {
                 for c in TOKENS {
                     for d in TOKENS {
                         let source = format!("{a} {b} {c} {d}");
-                        let (found, next) = read_through_with(interner, &source);
+                        let (found, next) = read_through(interner, &source);
                         interner = next;
                         assert_spans_in_order(&source, &found);
                         count += 1;
@@ -1056,12 +1118,15 @@ mod expression_test {
     #[test]
     fn test_parse_expression_never_panics_on_cut_sources() {
         const SOURCE: &str = "x 42 \"text\" 0x1F 2.5 null [1, [2], x] (x) {\"a\": [1], \"b\": {\"c\": null}} 99999999999999999999 y\n)";
+        let mut interner = Interner::new();
         for index in 0..=SOURCE.len() {
             if !SOURCE.is_char_boundary(index) {
                 continue;
             }
             for source in [&SOURCE[..index], &SOURCE[index..]] {
-                assert_spans_in_order(source, &read_through(source));
+                let (found, next) = read_through(interner, source);
+                interner = next;
+                assert_spans_in_order(source, &found);
             }
         }
     }

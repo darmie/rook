@@ -16,4 +16,8 @@ impl Interner {
     pub fn intern(&mut self, string: &str) -> SymbolId {
         self.inner.get_or_intern(string)
     }
+
+    pub fn resolve(&self, key:&SymbolId) -> &str {
+        self.inner.resolve(key)
+    }
 }

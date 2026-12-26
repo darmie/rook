@@ -260,7 +260,12 @@ mod attributes_test {
 
     /// Parses `source` and expects no diagnostics and exactly one attribute.
     fn single(source: &str) -> Attribute {
-        let parsed = parse_attrs(source);
+        single_with(Interner::new(), source).0
+    }
+
+    /// Like `single`, with an interner the caller supplies and gets back.
+    fn single_with(interner: Interner, source: &str) -> (Attribute, Interner) {
+        let parsed = parse_attrs_with(interner, source);
         assert!(
             parsed.diagnostics.is_empty(),
             "errors for {source:?}: {:?}",
@@ -273,7 +278,7 @@ mod attributes_test {
             parsed.attributes
         );
         let (attribute, _) = parsed.attributes.into_iter().next().unwrap();
-        attribute
+        (attribute, parsed.parser.interner)
     }
 
     fn text<'a>(source: &'a str, span: &Span) -> &'a str {
@@ -347,6 +352,7 @@ mod attributes_test {
 
     #[test]
     fn test_flag_names_from_the_language_reference() {
+        let mut interner = Interner::new();
         for name in [
             "link",
             "export",
@@ -360,7 +366,8 @@ mod attributes_test {
             "unsafe_sendable",
         ] {
             let source = format!("#{name}");
-            let attribute = single(&source);
+            let (attribute, next) = single_with(interner, &source);
+            interner = next;
             assert_eq!(attribute.body, AttributeBody::Flag, "{name}");
             assert_eq!(name_of(&source, &attribute), name);
         }
@@ -368,9 +375,11 @@ mod attributes_test {
 
     #[test]
     fn test_flag_name_shapes() {
+        let mut interner = Interner::new();
         for name in ["a", "A", "a1", "a_b", "snake_case_2", "CamelCase", "x__y"] {
             let source = format!("#{name}");
-            let attribute = single(&source);
+            let (attribute, next) = single_with(interner, &source);
+            interner = next;
             assert_eq!(attribute.body, AttributeBody::Flag, "{name}");
             assert_eq!(name_of(&source, &attribute), name);
         }
@@ -378,6 +387,7 @@ mod attributes_test {
 
     #[test]
     fn test_flag_name_that_starts_with_a_keyword_is_an_identifier() {
+        let mut interner = Interner::new();
         for name in [
             "classy",
             "isolated",
@@ -391,7 +401,8 @@ mod attributes_test {
             "True",
         ] {
             let source = format!("#{name}");
-            let attribute = single(&source);
+            let (attribute, next) = single_with(interner, &source);
+            interner = next;
             assert_eq!(attribute.body, AttributeBody::Flag, "{name}");
             assert_eq!(name_of(&source, &attribute), name);
         }
@@ -399,6 +410,7 @@ mod attributes_test {
 
     #[test]
     fn test_flag_followed_by_a_declaration_on_the_next_line() {
+        let mut interner = Interner::new();
         for gap in [
             "\n",
             "\n\n\n",
@@ -408,24 +420,27 @@ mod attributes_test {
             "\n\n // note\n\n",
         ] {
             let source = format!("#flag{gap}class A {{}}");
-            let parsed = parse_attrs(&source);
+            let parsed = parse_attrs_with(interner, &source);
             assert!(parsed.diagnostics.is_empty(), "{source:?}");
             assert_eq!(parsed.attributes.len(), 1, "{source:?}");
             // the span ends with the name, never with the newline
             assert_eq!(parsed.attributes[0].0.span, 0..5, "{source:?}");
             assert_eq!(next_token(&parsed), Some(&Token::Class), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
     #[test]
     fn test_flag_followed_by_a_declaration_on_the_same_line() {
+        let mut interner = Interner::new();
         for gap in [" ", "   ", " /* note */ "] {
             let source = format!("#flag{gap}class A {{}}");
-            let parsed = parse_attrs(&source);
+            let parsed = parse_attrs_with(interner, &source);
             assert!(parsed.diagnostics.is_empty(), "{source:?}");
             assert_eq!(parsed.attributes.len(), 1, "{source:?}");
             assert_eq!(parsed.attributes[0].0.span, 0..5, "{source:?}");
             assert_eq!(next_token(&parsed), Some(&Token::Class), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
@@ -533,18 +548,21 @@ mod attributes_test {
 
     #[test]
     fn test_value_bool() {
+        let mut interner = Interner::new();
         let source = "#hidden = true";
-        let attribute = single(source);
+        let (attribute, next) = single_with(interner, source);
+        interner = next;
         let (literal, span) = value_of(&attribute);
         assert_eq!(*literal, AttributeLiteral::Bool(true));
         assert_eq!(text(source, span), "true");
 
-        let attribute = single("#hidden = false");
+        let (attribute, _) = single_with(interner, "#hidden = false");
         assert_eq!(value_of(&attribute).0, AttributeLiteral::Bool(false));
     }
 
     #[test]
     fn test_value_number_forms_are_numbers() {
+        let mut interner = Interner::new();
         for (number, is_integer) in [
             ("0", true),
             ("7", true),
@@ -557,7 +575,8 @@ mod attributes_test {
             ("0Xff", true),
         ] {
             let source = format!("#align = {number}");
-            let attribute = single(&source);
+            let (attribute, next) = single_with(interner, &source);
+            interner = next;
             let (literal, span) = value_of(&attribute);
             if is_integer {
                 assert!(matches!(literal, AttributeLiteral::Integer(_)), "{number}");
@@ -571,22 +590,26 @@ mod attributes_test {
 
     #[test]
     fn test_value_number_is_converted() {
+        let mut interner = Interner::new();
         for (number, expected) in [
             ("64", AttributeLiteral::Integer(64)),
             ("1.5", AttributeLiteral::Num(1.5)),
             ("0x1F", AttributeLiteral::Integer(31)),
             ("1e3", AttributeLiteral::Num(1000.0)),
         ] {
-            let attribute = single(&format!("#align = {number}"));
+            let (attribute, next) = single_with(interner, &format!("#align = {number}"));
+            interner = next;
             assert_eq!(value_of(&attribute).0, expected, "{number}");
         }
     }
 
     #[test]
     fn test_value_identifier_that_starts_like_a_keyword() {
+        let mut interner = Interner::new();
         for name in ["trueish", "falsey", "nullable", "True", "False", "Class"] {
             let source = format!("#k = {name}");
-            let attribute = single(&source);
+            let (attribute, next) = single_with(interner, &source);
+            interner = next;
             let (literal, span) = value_of(&attribute);
             assert!(matches!(literal, AttributeLiteral::Ident(_)), "{name}");
             assert_eq!(text(&source, span), name);
@@ -616,13 +639,15 @@ mod attributes_test {
 
     #[test]
     fn test_value_followed_by_a_declaration() {
+        let mut interner = Interner::new();
         for gap in ["\n", "\n\n", " ", " // note\n"] {
             let source = format!("#k = 1{gap}class A {{}}");
-            let parsed = parse_attrs(&source);
+            let parsed = parse_attrs_with(interner, &source);
             assert!(parsed.diagnostics.is_empty(), "{source:?}");
             assert_eq!(parsed.attributes.len(), 1, "{source:?}");
             assert_eq!(parsed.attributes[0].0.span, 0..6, "{source:?}");
             assert_eq!(next_token(&parsed), Some(&Token::Class), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
@@ -770,8 +795,10 @@ mod attributes_test {
 
     #[test]
     fn test_list_with_comments_between_elements() {
+        let mut interner = Interner::new();
         for source in ["#k = [a, /* note */ b]", "#k = [a, // note\n b]"] {
-            let attribute = single(source);
+            let (attribute, next) = single_with(interner, source);
+            interner = next;
             assert_eq!(list_of(&value_of(&attribute).0).len(), 2, "{source:?}");
         }
     }
@@ -904,6 +931,7 @@ mod attributes_test {
 
     #[test]
     fn test_list_without_a_closing_bracket() {
+        let mut interner = Interner::new();
         for source in [
             "#k = [",
             "#k = [a",
@@ -912,60 +940,70 @@ mod attributes_test {
             "#k = [[a]",
             "#k = [a, b\nclass A {}",
         ] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert!(!parsed.diagnostics.is_empty(), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
     #[test]
     fn test_list_elements_need_commas() {
+        let mut interner = Interner::new();
         for source in [
             "#k = [a b]",
             "#k = [1 2]",
             "#k = [\"a\" \"b\"]",
             "#k = [[1] [2]]",
         ] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert!(!parsed.diagnostics.is_empty(), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
     #[test]
     fn test_list_elements_cannot_be_missing() {
+        let mut interner = Interner::new();
         for source in ["#k = [, a]", "#k = [a,, b]", "#k = [,]"] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert!(!parsed.diagnostics.is_empty(), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
     #[test]
     fn test_list_with_invalid_elements() {
+        let mut interner = Interner::new();
         for value in ["(", ")", "{", "class", "#", "+", "=", "\"a%(b)c\""] {
             for source in [format!("#k = [{value}]"), format!("#k = [a, {value}]")] {
-                let parsed = parse_attrs(&source);
+                let parsed = parse_attrs_with(interner, &source);
                 assert_eq!(messages(&parsed.diagnostics)[0], BAD_VALUE, "{source:?}");
+                interner = parsed.parser.interner;
             }
         }
     }
 
     #[test]
     fn test_list_declaration_after_a_broken_list_is_still_parsed() {
+        let mut interner = Interner::new();
         for source in [
             "#k = [a, b\nclass A {}",
             "#k = [\nclass A {}",
             "#k = [a b]\nclass A {}",
             "#k = [a,\nclass A {}",
         ] {
-            let result = parse_all(source);
+            let result = parse_all_with(interner, source);
             assert!(!result.diagnostics.is_empty(), "{source:?}");
             assert_eq!(class_count(&result), 1, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_list_empty_and_trailing_comma_never_panic() {
+        let mut interner = Interner::new();
         for source in ["#k = []", "#k = [a,]", "#k = [[]]", "#k = [[], []]"] {
-            check_source(source);
+            interner = check_source(interner, source);
         }
     }
 
@@ -984,18 +1022,20 @@ mod attributes_test {
 
     #[test]
     fn test_list_every_prefix_of_a_source_parses_without_panic() {
+        let mut interner = Interner::new();
         for end in 0..=RICH_LIST_SOURCE.len() {
             if let Some(prefix) = RICH_LIST_SOURCE.get(..end) {
-                check_source(prefix);
+                interner = check_source(interner, prefix);
             }
         }
     }
 
     #[test]
     fn test_list_every_suffix_of_a_source_parses_without_panic() {
+        let mut interner = Interner::new();
         for start in 0..=RICH_LIST_SOURCE.len() {
             if let Some(suffix) = RICH_LIST_SOURCE.get(start..) {
-                check_source(suffix);
+                interner = check_source(interner, suffix);
             }
         }
     }
@@ -1095,16 +1135,20 @@ mod attributes_test {
 
     #[test]
     fn test_group_with_one_entry() {
-        let attribute = single("#g(a = 1)");
+        let mut interner = Interner::new();
+        let (attribute, next) = single_with(interner, "#g(a = 1)");
+        interner = next;
         assert_eq!(group_of(&attribute).len(), 1);
-        let attribute = single("#g(a)");
+        let (attribute, _) = single_with(interner, "#g(a)");
         assert_eq!(group_of(&attribute).len(), 1);
     }
 
     #[test]
     fn test_empty_group() {
+        let mut interner = Interner::new();
         for source in ["#g()", "#g( )", "#g(\n)"] {
-            let attribute = single(source);
+            let (attribute, next) = single_with(interner, source);
+            interner = next;
             assert!(group_of(&attribute).is_empty(), "{source:?}");
             assert_eq!(attribute.span, 0..source.len(), "{source:?}");
         }
@@ -1201,15 +1245,20 @@ mod attributes_test {
 
     #[test]
     fn test_runtime_attribute_is_not_a_plain_one() {
-        assert!(!single("#entry").is_runtime);
-        assert!(single("#!entry").is_runtime);
-        assert!(single("#!  entry").is_runtime);
+        let (attribute, interner) = single_with(Interner::new(), "#entry");
+        assert!(!attribute.is_runtime);
+        let (attribute, interner) = single_with(interner, "#!entry");
+        assert!(attribute.is_runtime);
+        let (attribute, _) = single_with(interner, "#!  entry");
+        assert!(attribute.is_runtime);
     }
 
     #[test]
     fn test_runtime_value_and_group() {
+        let mut interner = Interner::new();
         let source = "#!threads = 4";
-        let attribute = single(source);
+        let (attribute, next) = single_with(interner, source);
+        interner = next;
         assert!(attribute.is_runtime);
         assert!(matches!(
             value_of(&attribute).0,
@@ -1218,7 +1267,7 @@ mod attributes_test {
         assert_eq!(attribute.span, 0..source.len());
 
         let source = "#!limits(depth = 8, strict)";
-        let attribute = single(source);
+        let (attribute, _) = single_with(interner, source);
         assert!(attribute.is_runtime);
         assert_eq!(group_of(&attribute).len(), 2);
         assert_eq!(attribute.span, 0..source.len());
@@ -1260,14 +1309,17 @@ mod attributes_test {
 
     #[test]
     fn test_runtime_hash_without_a_name() {
-        let parsed = parse_attrs("#!");
+        let mut interner = Interner::new();
+        let parsed = parse_attrs_with(interner, "#!");
         assert!(!parsed.diagnostics.is_empty());
         assert_eq!(parsed.diagnostics[0].labels[0].span, 2..2);
         assert!(parsed.parser.is_at_end());
+        interner = parsed.parser.interner;
 
         for source in ["#!1", "#!\"s\"", "#!(", "#!=", "#!!x"] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert!(!parsed.diagnostics.is_empty(), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
@@ -1291,6 +1343,7 @@ mod attributes_test {
 
     #[test]
     fn test_hash_followed_by_a_non_identifier() {
+        let mut interner = Interner::new();
         for (source, label) in [
             ("#1", 1..2),
             ("#\"s\"", 1..4),
@@ -1301,19 +1354,21 @@ mod attributes_test {
             ("#_field", 1..7),
             ("#__static", 1..9),
         ] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert_eq!(messages(&parsed.diagnostics)[0], NAME_ERROR, "{source:?}");
             assert_eq!(parsed.diagnostics[0].labels[0].span, label, "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
     #[test]
     fn test_hash_followed_by_a_keyword_keeps_the_keyword() {
+        let mut interner = Interner::new();
         for keyword in [
             "class", "is", "true", "false", "null", "func", "foreign", "var",
         ] {
             let source = format!("#{keyword}");
-            let parsed = parse_attrs(&source);
+            let parsed = parse_attrs_with(interner, &source);
             assert_eq!(messages(&parsed.diagnostics)[0], NAME_ERROR, "{keyword}");
             assert_eq!(
                 parsed.diagnostics[0].labels[0].span,
@@ -1321,6 +1376,7 @@ mod attributes_test {
                 "{keyword}"
             );
             assert!(!parsed.parser.is_at_end(), "{keyword} was consumed");
+            interner = parsed.parser.interner;
         }
     }
 
@@ -1330,7 +1386,7 @@ mod attributes_test {
         assert_eq!(messages(&parsed.diagnostics)[0], NAME_ERROR);
         assert_eq!(next_token(&parsed), Some(&Token::Class));
 
-        let result = parse_all("# class A {}");
+        let result = parse_all_with(parsed.parser.interner, "# class A {}");
         assert_eq!(class_count(&result), 1);
     }
 
@@ -1338,15 +1394,18 @@ mod attributes_test {
 
     #[test]
     fn test_missing_value_at_end_of_input() {
+        let mut interner = Interner::new();
         for source in ["#key =", "#key = ", "#key =\n", "#key =\n\n  \n"] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert_eq!(messages(&parsed.diagnostics)[0], NO_VALUE, "{source:?}");
             assert!(parsed.parser.is_at_end(), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
     #[test]
     fn test_invalid_value_types() {
+        let mut interner = Interner::new();
         for value in [
             "(",
             ")",
@@ -1365,8 +1424,9 @@ mod attributes_test {
             "\"a%(b)c\"",
         ] {
             let source = format!("#k = {value}");
-            let parsed = parse_attrs(&source);
+            let parsed = parse_attrs_with(interner, &source);
             assert_eq!(messages(&parsed.diagnostics)[0], BAD_VALUE, "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
@@ -1378,30 +1438,37 @@ mod attributes_test {
 
     #[test]
     fn test_declaration_after_an_attribute_with_a_bad_value_is_still_parsed() {
+        let mut interner = Interner::new();
         for source in ["#k =\nclass A {}", "#k = class A {}", "#k = ( class A {}"] {
-            let result = parse_all(source);
+            let result = parse_all_with(interner, source);
             assert!(!result.diagnostics.is_empty(), "{source:?}");
             assert_eq!(class_count(&result), 1, "{source:?}");
+            interner = result.interner;
         }
     }
 
     #[test]
     fn test_missing_value_in_a_group() {
-        let parsed = parse_attrs("#g(a =");
+        let mut interner = Interner::new();
+        let parsed = parse_attrs_with(interner, "#g(a =");
         assert_eq!(messages(&parsed.diagnostics)[0], NO_VALUE);
+        interner = parsed.parser.interner;
 
         for source in ["#g(a =)", "#g(a = ,)", "#g(a = ,b)", "#g(a = =)"] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert_eq!(messages(&parsed.diagnostics)[0], BAD_VALUE, "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
     #[test]
     fn test_invalid_value_types_in_a_group() {
+        let mut interner = Interner::new();
         for value in ["(", "{", "class", "#", "\"a%(b)c\""] {
             let source = format!("#g(a = {value})");
-            let parsed = parse_attrs(&source);
+            let parsed = parse_attrs_with(interner, &source);
             assert_eq!(messages(&parsed.diagnostics)[0], BAD_VALUE, "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
@@ -1409,6 +1476,7 @@ mod attributes_test {
 
     #[test]
     fn test_group_without_a_closing_parenthesis() {
+        let mut interner = Interner::new();
         for source in [
             "#g(",
             "#g(a",
@@ -1418,32 +1486,39 @@ mod attributes_test {
             "#g(\n",
             "#g(a = 1\nclass A {}",
         ] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert!(!parsed.diagnostics.is_empty(), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
     #[test]
     fn test_group_entries_need_a_comma_between_them() {
+        let mut interner = Interner::new();
         for source in ["#g(a b)", "#g(a = 1 b = 2)", "#g(a = 1 b)", "#g(a b = 1)"] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert!(!parsed.diagnostics.is_empty(), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
     #[test]
     fn test_group_entry_without_a_key() {
+        let mut interner = Interner::new();
         for source in ["#g(= 1)", "#g(, a)", "#g(,)", "#g(a,, b)", "#g(a = 1, = 2)"] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert!(!parsed.diagnostics.is_empty(), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
     #[test]
     fn test_group_key_must_be_an_identifier() {
+        let mut interner = Interner::new();
         for source in ["#g(1 = 2)", "#g(\"a\" = 2)", "#g(class = 2)", "#g(true)"] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert!(!parsed.diagnostics.is_empty(), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
@@ -1456,14 +1531,16 @@ mod attributes_test {
 
     #[test]
     fn test_declaration_after_a_broken_group_is_still_parsed() {
+        let mut interner = Interner::new();
         for source in [
             "#g(a b)\nclass A {}",
             "#g(= 1)\nclass A {}",
             "#g(a = 1\nclass A {}",
         ] {
-            let result = parse_all(source);
+            let result = parse_all_with(interner, source);
             assert!(!result.diagnostics.is_empty(), "{source:?}");
             assert_eq!(class_count(&result), 1, "{source:?}");
+            interner = result.interner;
         }
     }
 
@@ -1471,15 +1548,18 @@ mod attributes_test {
 
     #[test]
     fn test_no_attributes() {
-        let parsed = parse_attrs("class A {}");
+        let mut interner = Interner::new();
+        let parsed = parse_attrs_with(interner, "class A {}");
         assert!(parsed.attributes.is_empty());
         assert!(parsed.diagnostics.is_empty());
         assert_eq!(parsed.parser.curr_pos, 0);
+        interner = parsed.parser.interner;
 
         for source in ["", "   ", "// note", "var x"] {
-            let parsed = parse_attrs(source);
+            let parsed = parse_attrs_with(interner, source);
             assert!(parsed.attributes.is_empty(), "{source:?}");
             assert!(parsed.diagnostics.is_empty(), "{source:?}");
+            interner = parsed.parser.interner;
         }
     }
 
@@ -1613,6 +1693,7 @@ mod attributes_test {
 
     #[test]
     fn test_attributes_without_a_declaration_do_not_panic() {
+        let mut interner = Interner::new();
         for (source, limit) in [
             ("#a", 1),
             ("#a\n", 1),
@@ -1620,12 +1701,13 @@ mod attributes_test {
             ("#g(a)\n#!b", 1),
             ("#a\n5\nclass A {}", 2),
         ] {
-            let result = parse_all(source);
+            let result = parse_all_with(interner, source);
             assert!(
                 result.module.len() <= limit,
                 "{source:?}: {} statements",
                 result.module.len()
             );
+            interner = result.interner;
         }
     }
 
@@ -1644,10 +1726,11 @@ mod attributes_test {
     fn test_group_with_many_entries() {
         let entries: Vec<String> = (0..2000).map(|i| format!("k{i} = {i}")).collect();
         let source = format!("#g({})\nclass A {{}}", entries.join(", "));
-        let attribute = single(&source[..source.find('\n').unwrap()]);
+        let (attribute, interner) =
+            single_with(Interner::new(), &source[..source.find('\n').unwrap()]);
         assert_eq!(group_of(&attribute).len(), 2000);
 
-        let parsed = parse_attrs(&source);
+        let parsed = parse_attrs_with(interner, &source);
         assert_eq!(next_token(&parsed), Some(&Token::Class));
     }
 
@@ -1697,13 +1780,9 @@ mod attributes_test {
         }
     }
 
-    fn check_source(source: &str) {
-        check_source_with(Interner::new(), source);
-    }
-
-    /// `check_source` with an interner the caller supplies and gets back, so a
-    /// test that checks many sources builds the interner once.
-    fn check_source_with(interner: Interner, source: &str) -> Interner {
+    /// Checks the invariants of one source, read with an interner the caller
+    /// supplies and gets back, so a test that checks many sources builds it once.
+    fn check_source(interner: Interner, source: &str) -> Interner {
         let parsed = parse_attrs_with(interner, source);
         assert_parse_invariants(source, &parsed);
         if parsed.diagnostics.is_empty() {
@@ -1737,7 +1816,7 @@ mod attributes_test {
             depth: usize,
             interner: Interner,
         ) -> Interner {
-            let mut interner = check_source_with(interner, source);
+            let mut interner = check_source(interner, source);
             if depth == 0 {
                 return interner;
             }
@@ -1768,18 +1847,20 @@ mod attributes_test {
 
     #[test]
     fn test_every_prefix_of_an_attribute_source_parses_without_panic() {
+        let mut interner = Interner::new();
         for end in 0..=RICH_SOURCE.len() {
             if let Some(prefix) = RICH_SOURCE.get(..end) {
-                check_source(prefix);
+                interner = check_source(interner, prefix);
             }
         }
     }
 
     #[test]
     fn test_every_suffix_of_an_attribute_source_parses_without_panic() {
+        let mut interner = Interner::new();
         for start in 0..=RICH_SOURCE.len() {
             if let Some(suffix) = RICH_SOURCE.get(start..) {
-                check_source(suffix);
+                interner = check_source(interner, suffix);
             }
         }
     }
