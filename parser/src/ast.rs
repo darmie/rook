@@ -201,7 +201,9 @@ pub enum Expr {
     /// Free standing calls: `myFunc(args)`
     Call {
         receiver: Option<Box<Spanned<Expr>>>,
+        receiver_type_args: Vec<Spanned<SymbolId>>,
         method: Spanned<SymbolId>, // symbolID of the method
+        method_type_args: Vec<Spanned<SymbolId>>,
         args: Vec<Spanned<Expr>>,
         block_args: Option<Box<Spanned<Expr>>>, // e.g `list.where {|x| x > 5}`
         has_parens: bool, // whether or not the call is made with parens: `foo.bar()` vs `foo.bar`
@@ -351,8 +353,8 @@ pub enum MethodSig {
         name: SymbolId,
         params: Vec<Spanned<Parameter>>,
     },
-    
-    Deinit
+
+    Deinit,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -740,7 +742,9 @@ mod ast_tests {
             },
             Expr::Call {
                 receiver: None,
+                receiver_type_args: vec![],
                 method: sp(sym(1)),
+                method_type_args: vec![],
                 args: vec![],
                 block_args: None,
                 has_parens: true,
@@ -1226,6 +1230,8 @@ mod ast_tests {
         Expr::Call {
             receiver,
             method: sp(sym(1)),
+            receiver_type_args: vec![],
+            method_type_args: vec![],
             args: vec![],
             block_args: block.then(|| {
                 bx(Expr::Closure {
@@ -1253,6 +1259,8 @@ mod ast_tests {
         let make = |args: Vec<Spanned<Expr>>| Expr::Call {
             receiver: None,
             method: sp(sym(1)),
+            receiver_type_args: vec![],
+            method_type_args: vec![],
             args,
             block_args: None,
             has_parens: true,

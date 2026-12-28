@@ -4,6 +4,109 @@ use rook_diagnostics::Diagnostic;
 use crate::{Parser, ast::Expr, lexer::Token};
 
 impl Parser {
+    fn parse_methodcall(&mut self, reciever: Spanned<Expr>, start: usize) -> Option<Spanned<Expr>> {
+        if self.check(&Token::Ident) {
+            self.advance();
+            let identity = self.previous().text.clone();
+            let span = self.previous().span.clone();
+            let sym = self.interner.intern(&identity);
+
+            self.skip_new_lines();
+            let method_type_args = if self.check(&Token::Lt) {
+                self.advance();
+                self.expect(&Token::Ident, "expexted type parameter");
+                let param_identity = self.previous().text.clone();
+                let param_span = self.previous().span.clone();
+                let param_sym = self.interner.intern(&param_identity);
+
+                let mut params = vec![(param_sym, param_span)];
+                while self.check(&Token::Comma) {
+                    self.skip_new_lines();
+                    self.expect(&Token::Ident, "expexted type parameter");
+                    let param_identity = self.previous().text.clone();
+                    let param_span = self.previous().span.clone();
+                    let param_sym = self.interner.intern(&param_identity);
+                    params.push((param_sym, param_span));
+                }
+                self.expect(&Token::Gt, "expected '>'");
+                params
+            } else {
+                vec![]
+            };
+
+            self.skip_new_lines();
+            let args = if self.check(&Token::LeftParen) {
+                self.advance();
+                self.skip_new_lines();
+                let mut args = vec![];
+                if let Some(exp) = self.parse_expression() {
+                    args.push(exp);
+                }
+                while self.check(&Token::Comma) {
+                    self.skip_new_lines();
+                    if self.check(&Token::Comma) {
+                        self.diagnostics.push(
+                            Diagnostic::error("expected expression")
+                                .with_label(self.cur_span(), "here"),
+                        )
+                    } else {
+                        if let Some(exp) = self.parse_expression() {
+                            args.push(exp);
+                        }
+                    }
+                }
+                self.skip_new_lines();
+                self.expect(&Token::RightParen, "expected ')'");
+                args
+            } else {
+                vec![]
+            };
+            let has_parens = args.is_empty();
+            let end = self.prev_span().end;
+            Some((
+                Expr::Call {
+                    receiver: Some(Box::new(reciever.clone())),
+                    receiver_type_args: vec![],
+                    method: (sym, span),
+                    method_type_args,
+                    args,
+                    block_args: None, // Todo
+                    has_parens,
+                },
+                start..end,
+            ))
+        } else {
+            None
+        }
+    }
+    pub(crate) fn call_expression(
+        &mut self,
+        reciever: Spanned<Expr>,
+        start: usize,
+    ) -> Spanned<Expr> {
+        self.skip_new_lines();
+        if self.check(&Token::Dot) {
+            self.advance();
+            self.skip_new_lines();
+
+            if let Some(call_exp) = self.parse_methodcall(reciever.clone(), start) {
+                self.skip_new_lines();
+                if self.check(&Token::Dot) {
+                    self.call_expression(call_exp, start)
+                } else {
+                    call_exp
+                }
+            } else {
+                self.diagnostics.push(
+                    Diagnostic::error("expected method call or field expression")
+                        .with_label(self.cur_span(), "here"),
+                );
+                reciever
+            }
+        } else {
+            reciever
+        }
+    }
     pub(crate) fn parse_expression(&mut self) -> Option<Spanned<Expr>> {
         self.skip_new_lines();
         match self.peek()? {
@@ -12,7 +115,11 @@ impl Parser {
                 let identity = self.previous().text.clone();
                 let span = self.previous().span.clone();
                 let sym = self.interner.intern(&identity);
-                Some((Expr::Ident(sym), span))
+                self.skip_new_lines();
+                let start = span.start;
+                let call = self.call_expression((Expr::Ident(sym), span), start);
+
+                Some(call)
             }
             Token::StringLit => {
                 self.match_token(&Token::StringLit);
