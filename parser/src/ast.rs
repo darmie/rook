@@ -332,6 +332,7 @@ pub enum MethodSig {
     Setter {
         name: SymbolId,
         param: Spanned<Parameter>,
+        type_args: Vec<Spanned<Type>>
     },
 
     /// `[params]` — subscript getter.
@@ -899,6 +900,7 @@ mod ast_tests {
             MethodSig::Setter {
                 name: sym(1),
                 param: param(2),
+                type_args: vec![]
             },
             MethodSig::Subscript(vec![param(1)]),
             MethodSig::SubscriptSetter {

@@ -163,7 +163,7 @@ impl Parser {
         start: usize,
         attributes: Vec<Spanned<Attribute>>,
         is_foreign_class: bool,
-        is_protocol: bool
+        is_protocol: bool,
     ) -> Result<bool, Diagnostic> {
         let mut modifiers: Vec<MemberModifiers> = vec![];
         // static consumed and unused in parser_field could spill over, let's capture it
@@ -243,10 +243,9 @@ impl Parser {
                                 .with_label(start..end, "deinitializer cannot be static"),
                         );
                         break;
-                    }else if is_protocol {
+                    } else if is_protocol {
                         self.diagnostics.push(
-                            Diagnostic::error("unexpected 'deinit'")
-                                .with_label(start..end, "here"),
+                            Diagnostic::error("unexpected 'deinit'").with_label(start..end, "here"),
                         );
                         break;
                     } else if is_constructor {
@@ -496,6 +495,17 @@ impl Parser {
                                     params: vec![],
                                 }
                             } else {
+                                if !type_args.is_empty() {
+                                    self.diagnostics.push(
+                                        Diagnostic::error("unexpected type arguments for getter")
+                                            .with_label(
+                                                type_args
+                                                    .last()
+                                                    .map_or(self.cur_span(), |t| t.1.clone()),
+                                                "here",
+                                            ),
+                                    );
+                                }
                                 MethodSig::Getter(sym)
                             },
                             span,
@@ -536,6 +546,7 @@ impl Parser {
                                     MethodSig::Setter {
                                         name: sym,
                                         param: params[0].clone(),
+                                        type_args: type_args.clone(),
                                     },
                                     start..self.prev_span().end,
                                 ),
@@ -862,7 +873,7 @@ impl Parser {
                                 start,
                                 attributes,
                                 is_foreign_class,
-                                false
+                                false,
                             ) {
                                 Ok(res) => {
                                     if !res {

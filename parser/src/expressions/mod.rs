@@ -104,6 +104,10 @@ impl Parser {
                 reciever
             }
         } else {
+            if self.previous().token == Token::Newline {
+                self.curr_pos -= 1; //step back from last consumed new line
+            }
+
             reciever
         }
     }
@@ -1088,7 +1092,8 @@ mod expression_test {
         let mut interner = Interner::new();
         for (source, text, next) in [
             ("x y", "x", Some("y")),
-            ("x.y", "x", Some(".")),
+            ("x.y", "x.y", None),
+            ("x.y z", "x.y", Some("z")),
             ("3.abs", "3", Some(".")),
             ("1 2", "1", Some("2")),
             ("\"a\" 1", "\"a\"", Some("1")),
