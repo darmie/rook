@@ -242,6 +242,22 @@ impl Parser {
                                 .with_label(start..end, "deinitializer cannot be static"),
                         );
                         break;
+                    } else if modifiers.contains(&MemberModifiers::Foreign) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'foreign'")
+                                .with_label(start..end, "here"),
+                        );
+                        break;
+                    } else if modifiers.contains(&MemberModifiers::Take) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'take'").with_label(start..end, "here"),
+                        );
+                        break;
+                    } else if modifiers.contains(&MemberModifiers::Mut) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'mut'").with_label(start..end, "here"),
+                        );
+                        break;
                     } else if modifiers.contains(&MemberModifiers::Deinit) {
                         self.diagnostics.push(
                             Diagnostic::error("unexpected 'deinit'").with_label(start..end, "here"),
@@ -336,7 +352,9 @@ impl Parser {
                     }
                 }
                 _ => match self.peek() {
-                    Some(Token::Ident | Token::Field | Token::StaticField) => break,
+                    Some(Token::Ident | Token::Field | Token::StaticField | Token::LeftBracket) => {
+                        break;
+                    }
                     Some(Token::Var) => {
                         return Err(Diagnostic::error(
                             "expected member name, operator or subscript",
@@ -478,37 +496,116 @@ impl Parser {
                     }
                 }
             }
+            // subscript: `[i: Num]` or `[i: Num]=(v: T)`
+            Some(Token::LeftBracket) => {
+                self.advance();
+                self.skip_new_lines();
+                let params = self.parse_params();
+                self.skip_new_lines();
+                self.expect(&Token::RightBracket, "expected ']'");
+                let mut end = self.prev_span().end;
+                self.skip_new_lines();
+                let value = if self.check(&Token::Eq) {
+                    self.advance();
+                    self.skip_new_lines();
+                    self.expect(&Token::LeftParen, "expected '(' for subscript setter");
+                    let params = self.parse_params();
+                    if params.is_empty() {
+                        self.diagnostics.push(
+                            Diagnostic::error("empty parameter")
+                                .with_label(self.cur_span(), "here")
+                                .with_note("Subscript setter must have at least one parameter"),
+                        );
+                    }
+                    self.skip_new_lines();
+                    self.expect(&Token::RightParen, "expected ')'");
+                    end = self.prev_span().end;
+                    Some(params)
+                } else {
+                    None
+                };
+
+                self.skip_new_lines();
+                if self.check(&Token::Gt) {
+                    self.diagnostics.push(
+                        Diagnostic::error("unexpected '>'")
+                            .with_label(self.cur_span(), "here")
+                            .with_note("Subscript can not take a type parameter"),
+                    );
+                }
+
+                if let Some(value_params) = value {
+                    Some((
+                        (
+                            MethodSig::SubscriptSetter {
+                                params,
+                                value_params,
+                            },
+                            start..end,
+                        ),
+                        vec![],
+                    ))
+                } else {
+                    Some(((MethodSig::Subscript(params), start..end), vec![]))
+                }
+            }
             _ => {
-                return Err(
-                    Diagnostic::error("expected member name, operator or subscript")
-                        .with_label(self.cur_span(), "here"),
-                );
+                if !modifiers.contains(&MemberModifiers::Deinit) {
+                    return Err(
+                        Diagnostic::error("expected member name, operator or subscript")
+                            .with_label(self.cur_span(), "here"),
+                    );
+                }
+                None
             }
         };
+
+        if modifiers.contains(&MemberModifiers::Deinit) && sig.is_some() {
+            return Err(
+                Diagnostic::error("unexpected name, operator or subscript for 'deinit'")
+                    .with_label(self.cur_span(), "here"),
+            );
+        }
 
         let mut incomplete_from_parse = false;
         let mut pinned_borrows: Vec<Spanned<SymbolId>> = vec![];
 
+        self.skip_new_lines();
         let return_type = if let Some((sig, ..)) = sig.clone() {
-            let mut params = match sig.0.clone() {
+            let params = match sig.0.clone() {
                 MethodSig::Construct { params, .. }
                 | MethodSig::Named { params, .. }
                 | MethodSig::Operator { params, .. } => params,
                 MethodSig::Setter { param, .. } => {
                     vec![param]
                 }
+                MethodSig::Subscript(params) => params,
                 _ => vec![],
             };
 
             self.parse_return(
                 start,
                 &mut incomplete_from_parse,
-                &mut params,
+                &params,
                 &mut pinned_borrows,
             )
         } else {
             None
         };
+
+        if modifiers.contains(&MemberModifiers::Deinit) && return_type.is_some() {
+            return Err(Diagnostic::error("'deinit' does not require a return type")
+                .with_label(self.cur_span(), "here"));
+        }
+
+        if matches!(sig, Some(((MethodSig::SubscriptSetter { .. }, _), _))) && return_type.is_some()
+        {
+            self.diagnostics.push(
+                Diagnostic::error("unexpected return type for subscript")
+                    .with_label(self.prev_span(), "here")
+                    .with_note("Subscript setter do not require a return type"),
+            );
+        }
 
         self.skip_new_lines();
         if self.check(&Token::From) && return_type.is_none() {

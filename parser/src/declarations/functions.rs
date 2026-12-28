@@ -72,7 +72,7 @@ impl Parser {
         &mut self,
         start: usize,
         incomplete_from_parse: &mut bool,
-        params: &mut Vec<Spanned<Parameter>>,
+        params: &Vec<Spanned<Parameter>>,
         pinned_borrows: &mut Vec<Spanned<SymbolId>>,
     ) -> Option<Spanned<Type>> {
         self.skip_new_lines();
@@ -189,7 +189,7 @@ impl Parser {
                 };
 
                 self.skip_new_lines();
-                let mut params = if self.check(&Token::LeftParen) {
+                let params = if self.check(&Token::LeftParen) {
                     self.match_token(&Token::LeftParen);
                     let params = self.parse_params();
                     self.skip_new_lines();
@@ -205,7 +205,7 @@ impl Parser {
                 let return_type = self.parse_return(
                     start,
                     &mut incomplete_from_parse,
-                    &mut params,
+                    &params,
                     &mut pinned_borrows,
                 );
 

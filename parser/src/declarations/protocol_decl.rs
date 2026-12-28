@@ -1220,6 +1220,8 @@ mod protocol_decl_test {
                     MethodSig::Getter(_) => "getter",
                     MethodSig::Setter { .. } => "setter",
                     MethodSig::Construct { .. } => "construct",
+                    MethodSig::Subscript(_) => "subscript",
+                    MethodSig::SubscriptSetter { .. } => "subscript setter",
                     _ => "other",
                 },
             })
@@ -1488,5 +1490,77 @@ mod protocol_decl_test {
             })
             .collect();
         assert_eq!(flags, [(true, false), (false, true)]);
+    }
+
+    // ---- Subscripts ----
+
+    #[test]
+    fn test_a_protocol_reads_a_subscript_with_a_default_body() {
+        read_accessor(
+            Interner::new(),
+            "[i: Num]: T { 1 }",
+            "subscript",
+            false,
+            false,
+        );
+    }
+
+    #[test]
+    fn test_a_protocol_reads_a_subscript_setter_with_a_default_body() {
+        read_accessor(
+            Interner::new(),
+            "[i: Num]=(v: T) {}",
+            "subscript setter",
+            false,
+            false,
+        );
+    }
+
+    #[test]
+    fn test_a_protocol_reads_a_mut_subscript_setter() {
+        read_accessor(
+            Interner::new(),
+            "mut [i: Num]=(v: T) {}",
+            "subscript setter",
+            true,
+            false,
+        );
+    }
+
+    #[test]
+    fn test_a_protocol_reads_a_take_subscript() {
+        read_accessor(
+            Interner::new(),
+            "take [i: Num]: T { 1 }",
+            "subscript",
+            false,
+            true,
+        );
+    }
+
+    #[test]
+    fn test_a_protocol_keeps_its_subscripts_next_to_its_other_members() {
+        let source =
+            "protocol A {\n  f() {}\n  [i: Num]: T { 1 }\n  [i: Num]=(v: T) {}\n  g { 2 }\n}";
+        let ((stmt, _), _) = clean_with(Interner::new(), source);
+        let decl = protocol(&stmt);
+        assert_eq!(
+            member_shapes(decl),
+            ["named", "subscript", "subscript setter", "getter"]
+        );
+        let texts: Vec<_> = decl
+            .members
+            .iter()
+            .map(|(_, span)| &source[span.clone()])
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "f() {}",
+                "[i: Num]: T { 1 }",
+                "[i: Num]=(v: T) {}",
+                "g { 2 }"
+            ]
+        );
     }
 }

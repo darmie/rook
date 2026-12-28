@@ -283,7 +283,7 @@ pub enum MethodSig {
     /// `[params]=(value)` — subscript setter.
     SubscriptSetter {
         params: Vec<Spanned<Parameter>>,
-        value: Spanned<SymbolId>,
+        value_params: Vec<Spanned<Parameter>>,
     },
 
     /// Operator overload: `+(other)`, `-`, `!`, etc.
@@ -842,7 +842,7 @@ mod ast_tests {
             MethodSig::Subscript(vec![param(1)]),
             MethodSig::SubscriptSetter {
                 params: vec![param(1)],
-                value: sp(sym(2)),
+                value_params: vec![param(2)],
             },
             MethodSig::Operator {
                 op: MethodOps::Plus,

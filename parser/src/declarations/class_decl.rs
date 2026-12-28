@@ -2160,6 +2160,8 @@ mod class_decl_test {
             MethodSig::Getter(_) => "getter",
             MethodSig::Setter { .. } => "setter",
             MethodSig::Construct { .. } => "construct",
+            MethodSig::Subscript(_) => "subscript",
+            MethodSig::SubscriptSetter { .. } => "subscript setter",
             _ => "other",
         }
     }
@@ -3202,6 +3204,1003 @@ mod class_decl_test {
             assert_eq!(class_decls(&result).len(), 1, "{member:?}");
             assert!(!result.diagnostics.is_empty(), "{member:?}");
             interner = result.interner;
+        }
+    }
+
+    // ---- Subscripts and subscript setters ----
+
+    /// The index parameters of a subscript or a subscript setter.
+    fn index_params_of(signature: &MethodSig) -> &[Spanned<Parameter>] {
+        match signature {
+            MethodSig::Subscript(params) | MethodSig::SubscriptSetter { params, .. } => params,
+            _ => panic!("expected a subscript, found {signature:?}"),
+        }
+    }
+
+    /// The value parameters of a subscript setter.
+    fn value_params_of(signature: &MethodSig) -> &[Spanned<Parameter>] {
+        match signature {
+            MethodSig::SubscriptSetter { value_params, .. } => value_params,
+            _ => panic!("expected a subscript setter, found {signature:?}"),
+        }
+    }
+
+    /// The source text of each parameter.
+    fn param_texts<'a>(source: &'a str, params: &[Spanned<Parameter>]) -> Vec<&'a str> {
+        params.iter().map(|param| text(source, &param.1)).collect()
+    }
+
+    #[test]
+    fn test_a_subscript_is_read() {
+        let (source, mut result) = read_accessor(
+            Interner::new(),
+            "[i: Num]: T { 1 }",
+            "subscript",
+            false,
+            false,
+        );
+        let i = result.interner.intern("i");
+        let method = method_of(&members_of(&result)[0]);
+        let params = index_params_of(&method.signature.0);
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].0.name.0, i);
+        let hint = params[0].0.param_type.as_ref().unwrap();
+        assert_eq!(text(&source, &hint.1), "Num");
+        assert_eq!(text(&source, &method.signature.1), "[i: Num]");
+        assert_eq!(text(&source, &method.ret.as_ref().unwrap().1), "T");
+        assert_eq!(method.body.len(), 1);
+    }
+
+    #[test]
+    fn test_a_subscript_reads_every_index_parameter() {
+        let mut interner = Interner::new();
+        for (member, header, expected) in [
+            ("[i: Num]: T { 1 }", "[i: Num]", vec!["i: Num"]),
+            (
+                "[i: Num, j: Str]: T { 1 }",
+                "[i: Num, j: Str]",
+                vec!["i: Num", "j: Str"],
+            ),
+            (
+                "[i: Num, j: Str, k: Bool]: T { 1 }",
+                "[i: Num, j: Str, k: Bool]",
+                vec!["i: Num", "j: Str", "k: Bool"],
+            ),
+        ] {
+            let (source, result) = read_accessor(interner, member, "subscript", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            let params = index_params_of(&method.signature.0);
+            assert_eq!(param_texts(&source, params), expected, "{member:?}");
+            assert_eq!(text(&source, &method.signature.1), header, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_reads_its_return_type() {
+        let mut interner = Interner::new();
+        for (member, ret) in [
+            ("[i: Num]: T { 1 }", "T"),
+            ("[i: Num]: List<T> { 1 }", "List<T>"),
+            ("[i: Num]: ?T { 1 }", "?T"),
+            ("[i: Num]:\n  T { 1 }", "T"),
+        ] {
+            let (source, result) = read_accessor(interner, member, "subscript", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(
+                text(&source, &method.ret.as_ref().unwrap().1),
+                ret,
+                "{member:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_without_a_return_type_has_none() {
+        let (_, result) =
+            read_accessor(Interner::new(), "[i: Num] { 1 }", "subscript", false, false);
+        assert!(method_of(&members_of(&result)[0]).ret.is_none());
+    }
+
+    #[test]
+    fn test_a_subscript_reads_the_statements_of_its_body() {
+        let mut interner = Interner::new();
+        for (member, count) in [
+            ("[i: Num]: T {}", 0),
+            ("[i: Num]: T { 1 }", 1),
+            ("[i: Num]: T {\n    a\n    b\n  }", 2),
+        ] {
+            let (_, result) = read_accessor(interner, member, "subscript", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(method.body.len(), count, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_header_may_wrap_over_lines() {
+        let mut interner = Interner::new();
+        for member in [
+            "[\n    i: Num\n  ]: T { 1 }",
+            "[i: Num,\n    j: Num]: T { 1 }",
+            "[i: Num]:\n  T { 1 }",
+            "[i: Num]\n  { 1 }",
+        ] {
+            let (_, result) = read_accessor(interner, member, "subscript", false, false);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_signature_ends_at_its_last_token() {
+        let mut interner = Interner::new();
+        for member in ["[i: Num]\n  { 1 }", "[i: Num]\n\n  { 1 }"] {
+            let (source, result) = read_accessor(interner, member, "subscript", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(text(&source, &method.signature.1), "[i: Num]", "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_parameter_without_a_type_is_a_warning() {
+        let source = "class A {\n  [i, j: Num]: T { 1 }\n}";
+        let result = parse(source);
+        assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+        let diagnostic = &result.diagnostics[0];
+        assert!(matches!(diagnostic.severity, Severity::Warning));
+        assert_eq!(diagnostic.message, "parameter does not define a type");
+        assert_eq!(text(source, &diagnostic.labels[0].span), "i");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        let params = index_params_of(&methods[0].signature.0);
+        assert_eq!(params.len(), 2);
+        assert!(params[0].0.param_type.is_none());
+        assert!(params[1].0.param_type.is_some());
+    }
+
+    #[test]
+    fn test_a_subscript_may_pin_its_result_to_its_parameters() {
+        let mut interner = Interner::new();
+        for member in [
+            "[i: &Num]: &T from(i) { 1 }",
+            "[i: &Num, j: &Num]: &T from(i, j) { 1 }",
+        ] {
+            let (_, result) = read_accessor(interner, member, "subscript", false, false);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_pin_must_name_a_parameter() {
+        let source = "class A {\n  [i: &Num]: &T from(zz) { 1 }\n}";
+        let result = parse(source);
+        assert_eq!(messages(&result), vec!["unknown parameter"]);
+        assert_eq!(text(source, &result.diagnostics[0].labels[0].span), "zz");
+        assert_eq!(methods_of(&result).len(), 1);
+    }
+
+    #[test]
+    fn test_a_mut_subscript_is_read() {
+        let mut interner = Interner::new();
+        for member in ["mut [i: Num]: T { 1 }", "mut [i: Num]: T {\n    1\n  }"] {
+            let (source, result) = read_accessor(interner, member, "subscript", true, false);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(index_params_of(&method.signature.0).len(), 1, "{member:?}");
+            assert!(
+                text(&source, &method.signature.1).ends_with("[i: Num]"),
+                "{member:?}"
+            );
+            assert_eq!(method.body.len(), 1, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_take_subscript_is_read() {
+        let mut interner = Interner::new();
+        for member in ["take [i: Num]: T { 1 }", "take [i: Num]: T {\n    1\n  }"] {
+            let (source, result) = read_accessor(interner, member, "subscript", false, true);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(index_params_of(&method.signature.0).len(), 1, "{member:?}");
+            assert!(
+                text(&source, &method.signature.1).ends_with("[i: Num]"),
+                "{member:?}"
+            );
+            assert_eq!(method.body.len(), 1, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_mut_modifier_on_the_line_before_a_subscript_is_read() {
+        read_accessor(
+            Interner::new(),
+            "mut\n  [i: Num]: T { 1 }",
+            "subscript",
+            true,
+            false,
+        );
+    }
+
+    #[test]
+    fn test_a_take_modifier_on_the_line_before_a_subscript_is_read() {
+        read_accessor(
+            Interner::new(),
+            "take\n  [i: Num]: T { 1 }",
+            "subscript",
+            false,
+            true,
+        );
+    }
+
+    #[test]
+    fn test_a_subscript_with_both_mut_and_take_is_reported_once() {
+        let mut interner = Interner::new();
+        for (member, message, label) in [
+            ("mut take [i: Num]: T { 1 }", "unexpected 'mut'", "mut take"),
+            (
+                "take mut [i: Num]: T { 1 }",
+                "unexpected 'take'",
+                "take mut",
+            ),
+        ] {
+            interner =
+                read_conflicting_modifiers(interner, member, "subscript", message, label).interner;
+        }
+    }
+
+    #[test]
+    fn test_a_repeated_mut_on_a_subscript_is_reported_once() {
+        let result = read_conflicting_modifiers(
+            Interner::new(),
+            "mut mut [i: Num]: T { 1 }",
+            "subscript",
+            "unexpected 'mut'",
+            "mut mut",
+        );
+        let method = methods_of(&result)[0];
+        assert!(method.mutable && !method.take);
+    }
+
+    #[test]
+    fn test_a_repeated_take_on_a_subscript_is_reported_once() {
+        let result = read_conflicting_modifiers(
+            Interner::new(),
+            "take take [i: Num]: T { 1 }",
+            "subscript",
+            "unexpected 'take'",
+            "take take",
+        );
+        let method = methods_of(&result)[0];
+        assert!(method.take && !method.mutable);
+    }
+
+    #[test]
+    fn test_attributes_before_a_subscript_belong_to_it() {
+        let mut interner = Interner::new();
+        for (member, count, tail) in [
+            ("#a\n  [i: Num]: T { 1 }", 1, "[i: Num]: T { 1 }"),
+            ("#a\n  #b\n  [i: Num]: T { 1 }", 2, "[i: Num]: T { 1 }"),
+            ("#a\n  mut [i: Num]: T { 1 }", 1, "mut [i: Num]: T { 1 }"),
+        ] {
+            let source = format!("class A {{\n  {member}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{member:?}");
+            assert_eq!(method_of(&members[0]).attributes.len(), count, "{member:?}");
+            assert!(text(&source, &members[0].1).ends_with(tail), "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_foreign_subscript_has_no_body() {
+        let mut interner = Interner::new();
+        for (source, member) in [
+            ("class A {\n  foreign [i: Num]: T\n}", "foreign [i: Num]: T"),
+            ("foreign class A {\n  [i: Num]: T\n}", "[i: Num]: T"),
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{source:?}");
+            let method = method_of(&members[0]);
+            assert_eq!(shape_of(&method.signature.0), "subscript", "{source:?}");
+            assert!(method.is_foreign && method.body.is_empty(), "{source:?}");
+            assert_eq!(text(source, &members[0].1), member, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_foreign_subscript_with_a_body_is_reported() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  foreign [i: Num]: T { 1 }\n}",
+            "foreign class A {\n  [i: Num]: T { 1 }\n}",
+        ] {
+            let result = parse_with(interner, source);
+            assert_eq!(messages(&result)[0], "unexpected '{'", "{source:?}");
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_without_a_body_is_reported_without_losing_what_follows() {
+        let source = "class A {\n  [i: Num]: T\n}";
+        let result = parse_caught(Interner::new(), source);
+        assert!(!result.diagnostics.is_empty());
+        assert!(
+            !messages(&result).contains(&"expected '}' after class body"),
+            "{:?}",
+            messages(&result)
+        );
+
+        let source = "class A {\n  [i: Num]: T\n  f() {}\n}";
+        let mut result = parse_caught(result.interner, source);
+        assert!(!result.diagnostics.is_empty());
+        let f = result.interner.intern("f");
+        let kept: Vec<_> = methods_of(&result)
+            .iter()
+            .filter_map(|method| name_of(&method.signature.0))
+            .collect();
+        assert!(kept.contains(&f), "{kept:?}");
+    }
+
+    #[test]
+    fn test_a_subscript_may_share_a_line_with_the_next_member() {
+        let source = "class A {\n  [i: Num]: T { 1 } f() {}\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let members = members_of(&result);
+        assert_eq!(member_kinds(members), ["subscript", "named"]);
+        assert_eq!(
+            member_texts(source, members),
+            ["[i: Num]: T { 1 }", "f() {}"]
+        );
+    }
+
+    #[test]
+    fn test_subscripts_are_read_among_other_members_in_source_order() {
+        let source = "class A {\n  f() {}\n  [i: Num]: T { 1 }\n  g { 2 }\n  var _x: Num\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let members = members_of(&result);
+        assert_eq!(
+            member_kinds(members),
+            ["named", "subscript", "getter", "field"]
+        );
+        assert_eq!(
+            member_texts(source, members),
+            ["f() {}", "[i: Num]: T { 1 }", "g { 2 }", "var _x: Num"]
+        );
+    }
+
+    #[test]
+    fn test_subscripts_with_different_arity_are_all_kept() {
+        let source = "class A {\n  [i: Num]: T { 1 }\n  [i: Num, j: Num]: T { 2 }\n  [i: Num, j: Num, k: Num]: T { 3 }\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let members = members_of(&result);
+        assert_eq!(
+            member_kinds(members),
+            ["subscript", "subscript", "subscript"]
+        );
+        let arity: Vec<_> = methods_of(&result)
+            .iter()
+            .map(|method| index_params_of(&method.signature.0).len())
+            .collect();
+        assert_eq!(arity, [1, 2, 3]);
+    }
+
+    #[test]
+    fn test_subscripts_with_the_same_index_are_all_kept() {
+        let source = "class A {\n  [i: Num]: T { 1 }\n  [i: Num]: T { 2 }\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        assert_eq!(
+            member_kinds(members_of(&result)),
+            ["subscript", "subscript"]
+        );
+        assert_eq!(
+            member_texts(source, members_of(&result)),
+            ["[i: Num]: T { 1 }", "[i: Num]: T { 2 }"]
+        );
+    }
+
+    #[test]
+    fn test_an_unclosed_subscript_parameter_list_is_reported_and_the_subscript_kept() {
+        let source = "class A {\n  [i: Num {}\n}";
+        let result = parse(source);
+        assert_eq!(messages(&result), vec!["expected ']'"]);
+        assert_eq!(text(source, &result.diagnostics[0].labels[0].span), "{");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        assert_eq!(index_params_of(&methods[0].signature.0).len(), 1);
+    }
+
+    #[test]
+    fn test_a_subscript_parameter_without_a_comma_before_it_is_reported() {
+        let source = "class A {\n  [i: Num j: Num]: T { 1 }\n}";
+        let result = parse(source);
+        assert_eq!(messages(&result)[0], "expected ']'");
+        assert_eq!(text(source, &result.diagnostics[0].labels[0].span), "j");
+    }
+
+    #[test]
+    fn test_an_unclosed_subscript_body_is_reported_and_the_subscript_kept() {
+        let source = "class A {\n  [i: Num]: T {";
+        let result = parse(source);
+        assert_eq!(
+            messages(&result),
+            vec!["expected '}'", "expected '}' after class body"]
+        );
+        assert_eq!(
+            member_texts(source, members_of(&result)),
+            vec!["[i: Num]: T {"]
+        );
+    }
+
+    #[test]
+    fn test_a_closing_bracket_with_no_opening_bracket_is_reported() {
+        let source = "class A {\n  ]: T { 1 }\n}";
+        let result = parse(source);
+        assert_eq!(
+            messages(&result)[0],
+            "expected member name, operator or subscript"
+        );
+        assert_eq!(text(source, &result.diagnostics[0].labels[0].span), "]");
+    }
+
+    #[test]
+    fn test_a_subscript_cut_off_at_the_end_of_the_source_is_reported() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  [",
+            "class A {\n  [i",
+            "class A {\n  [i:",
+            "class A {\n  [i: Num",
+            "class A {\n  [i: Num]",
+            "class A {\n  [i: Num]:",
+            "class A {\n  [i: Num]: T",
+        ] {
+            let result = parse_caught(interner, source);
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            module_texts(source, &result);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_setter_is_read() {
+        let (source, mut result) = read_accessor(
+            Interner::new(),
+            "[i: Num]=(v: T) {}",
+            "subscript setter",
+            false,
+            false,
+        );
+        let i = result.interner.intern("i");
+        let v = result.interner.intern("v");
+        let method = method_of(&members_of(&result)[0]);
+        let index = index_params_of(&method.signature.0);
+        assert_eq!(index.len(), 1);
+        assert_eq!(index[0].0.name.0, i);
+        assert_eq!(text(&source, &index[0].1), "i: Num");
+        let value = value_params_of(&method.signature.0);
+        assert_eq!(value.len(), 1);
+        assert_eq!(value[0].0.name.0, v);
+        assert_eq!(text(&source, &value[0].1), "v: T");
+        assert_eq!(text(&source, &method.signature.1), "[i: Num]=(v: T)");
+        assert!(method.ret.is_none());
+        assert!(method.body.is_empty());
+    }
+
+    #[test]
+    fn test_a_subscript_setter_reads_every_index_parameter() {
+        let mut interner = Interner::new();
+        for (member, header, expected) in [
+            ("[i: Num]=(v: T) {}", "[i: Num]=(v: T)", vec!["i: Num"]),
+            (
+                "[i: Num, j: Str]=(v: T) {}",
+                "[i: Num, j: Str]=(v: T)",
+                vec!["i: Num", "j: Str"],
+            ),
+            (
+                "[i: Num, j: Str, k: Bool]=(v: T) {}",
+                "[i: Num, j: Str, k: Bool]=(v: T)",
+                vec!["i: Num", "j: Str", "k: Bool"],
+            ),
+        ] {
+            let (source, result) =
+                read_accessor(interner, member, "subscript setter", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            let index = index_params_of(&method.signature.0);
+            assert_eq!(param_texts(&source, index), expected, "{member:?}");
+            let value = value_params_of(&method.signature.0);
+            assert_eq!(param_texts(&source, value), ["v: T"], "{member:?}");
+            assert_eq!(text(&source, &method.signature.1), header, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_setter_reads_the_statements_of_its_body() {
+        let mut interner = Interner::new();
+        for (member, count) in [
+            ("[i: Num]=(v: T) {}", 0),
+            ("[i: Num]=(v: T) { 1 }", 1),
+            ("[i: Num]=(v: T) {\n    a\n    b\n  }", 2),
+        ] {
+            let (_, result) = read_accessor(interner, member, "subscript setter", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(method.body.len(), count, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_setter_header_may_wrap_over_lines() {
+        let mut interner = Interner::new();
+        for member in [
+            "[i: Num] = (v: T) {}",
+            "[i: Num]=\n  (v: T) {}",
+            "[i: Num]\n  =(v: T) {}",
+            "[i: Num]=(\n    v: T\n  ) {}",
+            "[\n    i: Num\n  ]=(v: T) {}",
+        ] {
+            let (_, result) = read_accessor(interner, member, "subscript setter", false, false);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_setter_signature_ends_at_its_last_token() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  [i: Num]=(v: T)\n  {}\n}",
+            "class A {\n  [i: Num]=(v: T)\n\n  {}\n}",
+            "foreign class A {\n  [i: Num]=(v: T)\n}",
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(
+                text(source, &method.signature.1),
+                "[i: Num]=(v: T)",
+                "{source:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_setter_value_parameter_without_a_type_is_a_warning() {
+        let source = "class A {\n  [i: Num]=(v) {}\n}";
+        let result = parse(source);
+        assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+        let diagnostic = &result.diagnostics[0];
+        assert!(matches!(diagnostic.severity, Severity::Warning));
+        assert_eq!(diagnostic.message, "parameter does not define a type");
+        assert_eq!(text(source, &diagnostic.labels[0].span), "v");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        let value = value_params_of(&methods[0].signature.0);
+        assert_eq!(value.len(), 1);
+        assert!(value[0].0.param_type.is_none());
+    }
+
+    #[test]
+    fn test_a_subscript_setter_without_a_value_parameter_is_reported() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  [i: Num]=() {}\n}",
+            "class A {\n  [i: Num]=()\n}",
+        ] {
+            let result = parse_caught(interner, source);
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_setter_with_a_return_type_is_reported() {
+        let source = "class A {\n  [i: Num]=(v: T): T {}\n}";
+        let result = parse(source);
+        assert_eq!(
+            messages(&result),
+            vec!["unexpected return type for subscript"]
+        );
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        assert_eq!(shape_of(&methods[0].signature.0), "subscript setter");
+    }
+
+    #[test]
+    fn test_a_mut_subscript_setter_is_read() {
+        let mut interner = Interner::new();
+        for member in [
+            "mut [i: Num]=(v: T) {}",
+            "mut [i: Num] = (v: T) {}",
+            "mut [i: Num]=(v: T) {\n    v\n  }",
+        ] {
+            let (source, result) = read_accessor(interner, member, "subscript setter", true, false);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(index_params_of(&method.signature.0).len(), 1, "{member:?}");
+            assert_eq!(value_params_of(&method.signature.0).len(), 1, "{member:?}");
+            assert!(text(&source, &method.signature.1).starts_with("mut [i: Num]"));
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_take_subscript_setter_is_read() {
+        let mut interner = Interner::new();
+        for member in [
+            "take [i: Num]=(v: T) {}",
+            "take [i: Num] = (v: T) {}",
+            "take [i: Num]=(v: T) {\n    v\n  }",
+        ] {
+            let (source, result) = read_accessor(interner, member, "subscript setter", false, true);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(index_params_of(&method.signature.0).len(), 1, "{member:?}");
+            assert_eq!(value_params_of(&method.signature.0).len(), 1, "{member:?}");
+            assert!(text(&source, &method.signature.1).starts_with("take [i: Num]"));
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_mut_modifier_on_the_line_before_a_subscript_setter_is_read() {
+        read_accessor(
+            Interner::new(),
+            "mut\n  [i: Num]=(v: T) {}",
+            "subscript setter",
+            true,
+            false,
+        );
+    }
+
+    #[test]
+    fn test_a_take_modifier_on_the_line_before_a_subscript_setter_is_read() {
+        read_accessor(
+            Interner::new(),
+            "take\n  [i: Num]=(v: T) {}",
+            "subscript setter",
+            false,
+            true,
+        );
+    }
+
+    #[test]
+    fn test_a_subscript_setter_with_both_mut_and_take_is_reported_once() {
+        let mut interner = Interner::new();
+        for (member, message, label) in [
+            (
+                "mut take [i: Num]=(v: T) {}",
+                "unexpected 'mut'",
+                "mut take",
+            ),
+            (
+                "take mut [i: Num]=(v: T) {}",
+                "unexpected 'take'",
+                "take mut",
+            ),
+        ] {
+            interner =
+                read_conflicting_modifiers(interner, member, "subscript setter", message, label)
+                    .interner;
+        }
+    }
+
+    #[test]
+    fn test_a_repeated_mut_on_a_subscript_setter_is_reported_once() {
+        let result = read_conflicting_modifiers(
+            Interner::new(),
+            "mut mut [i: Num]=(v: T) {}",
+            "subscript setter",
+            "unexpected 'mut'",
+            "mut mut",
+        );
+        let method = methods_of(&result)[0];
+        assert!(method.mutable && !method.take);
+    }
+
+    #[test]
+    fn test_a_repeated_take_on_a_subscript_setter_is_reported_once() {
+        let result = read_conflicting_modifiers(
+            Interner::new(),
+            "take take [i: Num]=(v: T) {}",
+            "subscript setter",
+            "unexpected 'take'",
+            "take take",
+        );
+        let method = methods_of(&result)[0];
+        assert!(method.take && !method.mutable);
+    }
+
+    #[test]
+    fn test_attributes_before_a_subscript_setter_belong_to_it() {
+        let mut interner = Interner::new();
+        for (member, count, tail) in [
+            ("#a\n  [i: Num]=(v: T) {}", 1, "[i: Num]=(v: T) {}"),
+            ("#a\n  #b\n  [i: Num]=(v: T) {}", 2, "[i: Num]=(v: T) {}"),
+            ("#a\n  mut [i: Num]=(v: T) {}", 1, "mut [i: Num]=(v: T) {}"),
+        ] {
+            let source = format!("class A {{\n  {member}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{member:?}");
+            assert_eq!(method_of(&members[0]).attributes.len(), count, "{member:?}");
+            assert!(text(&source, &members[0].1).ends_with(tail), "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_attributes_do_not_move_between_subscripts_and_their_setters() {
+        let source =
+            "class A {\n  [i: Num]: T { 1 }\n  #a\n  [i: Num]=(v: T) {}\n  [j: Num]: T { 2 }\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let counts: Vec<_> = methods_of(&result)
+            .iter()
+            .map(|method| method.attributes.len())
+            .collect();
+        assert_eq!(counts, [0, 1, 0]);
+    }
+
+    #[test]
+    fn test_a_foreign_subscript_setter_has_no_body() {
+        let mut interner = Interner::new();
+        for (source, member) in [
+            (
+                "class A {\n  foreign [i: Num]=(v: T)\n}",
+                "foreign [i: Num]=(v: T)",
+            ),
+            ("foreign class A {\n  [i: Num]=(v: T)\n}", "[i: Num]=(v: T)"),
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{source:?}");
+            let method = method_of(&members[0]);
+            assert_eq!(
+                shape_of(&method.signature.0),
+                "subscript setter",
+                "{source:?}"
+            );
+            assert!(method.is_foreign && method.body.is_empty(), "{source:?}");
+            assert_eq!(text(source, &members[0].1), member, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_foreign_subscript_setter_with_a_body_is_reported() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  foreign [i: Num]=(v: T) {}\n}",
+            "foreign class A {\n  [i: Num]=(v: T) {}\n}",
+        ] {
+            let result = parse_with(interner, source);
+            assert_eq!(messages(&result)[0], "unexpected '{'", "{source:?}");
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_setter_without_a_body_is_reported_without_losing_what_follows() {
+        let source = "class A {\n  [i: Num]=(v: T)\n}";
+        let result = parse_caught(Interner::new(), source);
+        assert!(!result.diagnostics.is_empty());
+        assert!(
+            !messages(&result).contains(&"expected '}' after class body"),
+            "{:?}",
+            messages(&result)
+        );
+
+        let source = "class A {\n  [i: Num]=(v: T)\n  f() {}\n}";
+        let mut result = parse_caught(result.interner, source);
+        assert!(!result.diagnostics.is_empty());
+        let f = result.interner.intern("f");
+        let kept: Vec<_> = methods_of(&result)
+            .iter()
+            .filter_map(|method| name_of(&method.signature.0))
+            .collect();
+        assert!(kept.contains(&f), "{kept:?}");
+    }
+
+    #[test]
+    fn test_a_subscript_setter_may_share_a_line_with_the_next_member() {
+        let source = "class A {\n  [i: Num]=(v: T) {} f() {}\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let members = members_of(&result);
+        assert_eq!(member_kinds(members), ["subscript setter", "named"]);
+        assert_eq!(
+            member_texts(source, members),
+            ["[i: Num]=(v: T) {}", "f() {}"]
+        );
+    }
+
+    #[test]
+    fn test_subscript_setters_are_read_among_other_members_in_source_order() {
+        let source = "class A {\n  f() {}\n  [i: Num]=(v: T) {}\n  g=(v: T) {}\n  var _x: Num\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let members = members_of(&result);
+        assert_eq!(
+            member_kinds(members),
+            ["named", "subscript setter", "setter", "field"]
+        );
+        assert_eq!(
+            member_texts(source, members),
+            ["f() {}", "[i: Num]=(v: T) {}", "g=(v: T) {}", "var _x: Num"]
+        );
+    }
+
+    #[test]
+    fn test_a_subscript_and_its_setter_are_both_kept_with_their_own_modifiers() {
+        let mut interner = Interner::new();
+        for (members, flags) in [
+            (
+                "mut [i: Num]: T { 1 }\n  take [i: Num]=(v: T) {}",
+                [(true, false), (false, true)],
+            ),
+            (
+                "take [i: Num]: T { 1 }\n  mut [i: Num]=(v: T) {}",
+                [(false, true), (true, false)],
+            ),
+        ] {
+            let source = format!("class A {{\n  {members}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let read = members_of(&result);
+            assert_eq!(
+                member_kinds(read),
+                ["subscript", "subscript setter"],
+                "{members:?}"
+            );
+            let expected: Vec<_> = members.split("\n  ").collect();
+            assert_eq!(member_texts(&source, read), expected, "{members:?}");
+            let read_flags: Vec<_> = read
+                .iter()
+                .map(|member| {
+                    let method = method_of(member);
+                    (method.mutable, method.take)
+                })
+                .collect();
+            assert_eq!(read_flags, flags, "{members:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_each_class_keeps_its_own_subscripts_and_setters() {
+        let source = "class A {\n  [i: Num]=(v: T) {}\n}\nclass B {\n  [j: Num]=(v: T) {}\n  [j: Num]: T { 1 }\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let classes = class_decls(&result);
+        assert_eq!(classes.len(), 2);
+        assert_eq!(member_kinds(&classes[0].members), ["subscript setter"]);
+        assert_eq!(
+            member_kinds(&classes[1].members),
+            ["subscript setter", "subscript"]
+        );
+        assert_eq!(
+            member_texts(source, &classes[1].members),
+            ["[j: Num]=(v: T) {}", "[j: Num]: T { 1 }"]
+        );
+    }
+
+    #[test]
+    fn test_a_subscript_setter_without_an_open_parenthesis_is_reported() {
+        let mut interner = Interner::new();
+        for (source, label) in [
+            ("class A {\n  [i: Num]=v: T) {}\n}", "v"),
+            ("class A {\n  [i: Num]=[v: T] {}\n}", "["),
+        ] {
+            let result = parse_caught(interner, source);
+            assert_eq!(
+                messages(&result)[0],
+                "expected '(' for subscript setter",
+                "{source:?}"
+            );
+            assert_eq!(
+                text(source, &result.diagnostics[0].labels[0].span),
+                label,
+                "{source:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_subscript_setter_without_a_close_parenthesis_is_reported_and_kept() {
+        let source = "class A {\n  [i: Num]=(v: T {}\n}";
+        let result = parse(source);
+        assert_eq!(messages(&result)[0], "expected ')'");
+        assert_eq!(text(source, &result.diagnostics[0].labels[0].span), "{");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        assert_eq!(shape_of(&methods[0].signature.0), "subscript setter");
+        assert_eq!(value_params_of(&methods[0].signature.0).len(), 1);
+    }
+
+    #[test]
+    fn test_a_subscript_setter_without_a_close_bracket_is_reported_and_kept() {
+        let source = "class A {\n  [i: Num=(v: T) {}\n}";
+        let result = parse(source);
+        assert_eq!(messages(&result)[0], "expected ']'");
+        assert_eq!(text(source, &result.diagnostics[0].labels[0].span), "=");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        assert_eq!(shape_of(&methods[0].signature.0), "subscript setter");
+    }
+
+    #[test]
+    fn test_an_unclosed_subscript_setter_body_is_reported_and_the_setter_kept() {
+        let source = "class A {\n  [i: Num]=(v: T) {";
+        let result = parse(source);
+        assert_eq!(
+            messages(&result),
+            vec!["expected '}'", "expected '}' after class body"]
+        );
+        assert_eq!(
+            member_texts(source, members_of(&result)),
+            vec!["[i: Num]=(v: T) {"]
+        );
+    }
+
+    #[test]
+    fn test_a_subscript_setter_cut_off_at_the_end_of_the_source_is_reported() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  [i: Num]=",
+            "class A {\n  [i: Num]=(",
+            "class A {\n  [i: Num]=(v",
+            "class A {\n  [i: Num]=(v:",
+            "class A {\n  [i: Num]=(v: T",
+            "class A {\n  [i: Num]=(v: T)",
+        ] {
+            let result = parse_caught(interner, source);
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            module_texts(source, &result);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_every_cut_of_a_class_with_subscripts_is_read_without_a_panic_or_a_hang() {
+        let mut interner = Interner::new();
+        let source = "#a\nclass A<T> {\n  [i: Num]: T { 1 }\n  mut [i: Num, j: Num]=(v: T) {}\n  take [i: &Num]: &T from(i) { i }\n  #b\n  foreign [i: Str]: T\n  foreign [i: Str]=(v: T)\n  [\n    k: Num\n  ]: T {}\n}\nclass B {\n  [i: Num]=(v: T) {}\n}\n";
+        for at in 0..=source.len() {
+            if !source.is_char_boundary(at) {
+                continue;
+            }
+            for cut in [&source[..at], &source[at..]] {
+                let result = parse_caught(interner, cut);
+                module_texts(cut, &result);
+                for class in class_decls(&result) {
+                    for member in &class.members {
+                        text(cut, &member.1);
+                        if let Member::Method(method) = &member.0 {
+                            text(cut, &method.signature.1);
+                        }
+                    }
+                }
+                interner = result.interner;
+            }
         }
     }
 }
