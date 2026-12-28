@@ -2,6 +2,8 @@ use enum_display::EnumDisplay;
 use logos::Span;
 use rook_common::{Spanned, SymbolId};
 
+use crate::lexer::Token;
+
 pub type Module = Vec<Spanned<Stmt>>;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +41,7 @@ pub enum LogicalOp {
 
 /// Method operators are ops declared as methods,
 /// for operator-overloading on user-defined types and classes
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, EnumDisplay)]
 pub enum MethodOps {
     // Infix
     Plus,
@@ -65,6 +67,59 @@ pub enum MethodOps {
     Neg,
     Bang,
     Tilde,
+}
+
+pub(crate) fn is_method_op(token: &Token) -> bool {
+    match token {
+        Token::Plus
+        | Token::Minus
+        | Token::Star
+        | Token::Slash
+        | Token::Percent
+        | Token::Lt
+        | Token::Gt
+        | Token::LtEq
+        | Token::GtEq
+        | Token::EqEq
+        | Token::BangEq
+        | Token::Pipe
+        | Token::Amp
+        | Token::Caret
+        | Token::LtLt
+        | Token::GtGt
+        | Token::DotDot
+        | Token::DotDotDot
+        | Token::Bang
+        | Token::Tilde => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn to_method_op(token: Token, is_prefix: bool) -> MethodOps {
+    match token {
+        Token::Plus => MethodOps::Plus,
+        Token::Minus if is_prefix => MethodOps::Neg,
+        Token::Minus => MethodOps::Minus,
+        Token::Star => MethodOps::Star,
+        Token::Slash => MethodOps::Slash,
+        Token::Percent => MethodOps::Percent,
+        Token::Lt => MethodOps::Lt,
+        Token::Gt => MethodOps::Gt,
+        Token::EqEq => MethodOps::EqEq,
+        Token::LtEq => MethodOps::LtEq,
+        Token::GtEq => MethodOps::GtEq,
+        Token::BangEq => MethodOps::BangEq,
+        Token::Pipe => MethodOps::BitOr,
+        Token::Amp => MethodOps::BitAnd,
+        Token::Caret => MethodOps::BitXor,
+        Token::LtLt => MethodOps::Shl,
+        Token::GtGt => MethodOps::Shr,
+        Token::DotDot => MethodOps::DotDot,
+        Token::DotDotDot => MethodOps::TripleDot,
+        Token::Bang => MethodOps::Bang,
+        Token::Tilde => MethodOps::Tilde,
+        _ => panic!("unreachable"),
+    }
 }
 
 /// Expressions

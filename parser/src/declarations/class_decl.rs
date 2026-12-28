@@ -140,7 +140,7 @@ impl Parser {
 
 #[cfg(test)]
 mod class_decl_test {
-    use crate::ast::{Member, Method, MethodSig, Parameter, Stmt, Type};
+    use crate::ast::{Member, Method, MethodOps, MethodSig, Parameter, Stmt, Type};
     use crate::parser_tests::{
         arg_spans, assert_clean, class_decls, messages, module_texts, parent_of, parse, parse_with,
         statement_kinds,
@@ -2162,6 +2162,7 @@ mod class_decl_test {
             MethodSig::Construct { .. } => "construct",
             MethodSig::Subscript(_) => "subscript",
             MethodSig::SubscriptSetter { .. } => "subscript setter",
+            MethodSig::Operator { .. } => "operator",
             _ => "other",
         }
     }
@@ -4184,6 +4185,657 @@ mod class_decl_test {
     fn test_every_cut_of_a_class_with_subscripts_is_read_without_a_panic_or_a_hang() {
         let mut interner = Interner::new();
         let source = "#a\nclass A<T> {\n  [i: Num]: T { 1 }\n  mut [i: Num, j: Num]=(v: T) {}\n  take [i: &Num]: &T from(i) { i }\n  #b\n  foreign [i: Str]: T\n  foreign [i: Str]=(v: T)\n  [\n    k: Num\n  ]: T {}\n}\nclass B {\n  [i: Num]=(v: T) {}\n}\n";
+        for at in 0..=source.len() {
+            if !source.is_char_boundary(at) {
+                continue;
+            }
+            for cut in [&source[..at], &source[at..]] {
+                let result = parse_caught(interner, cut);
+                module_texts(cut, &result);
+                for class in class_decls(&result) {
+                    for member in &class.members {
+                        text(cut, &member.1);
+                        if let Member::Method(method) = &member.0 {
+                            text(cut, &method.signature.1);
+                        }
+                    }
+                }
+                interner = result.interner;
+            }
+        }
+    }
+
+    // ---- Operators ----
+
+    /// The operator and the parameters of an operator signature.
+    fn operator_of(signature: &MethodSig) -> (&MethodOps, &[Spanned<Parameter>]) {
+        match signature {
+            MethodSig::Operator { op, params } => (op, params),
+            _ => panic!("expected an operator, found {signature:?}"),
+        }
+    }
+
+    /// The binary operators the reference lists, except `==`.
+    fn binary_operators() -> Vec<(&'static str, MethodOps)> {
+        vec![
+            ("+", MethodOps::Plus),
+            ("-", MethodOps::Minus),
+            ("*", MethodOps::Star),
+            ("/", MethodOps::Slash),
+            ("%", MethodOps::Percent),
+            ("&", MethodOps::BitAnd),
+            ("|", MethodOps::BitOr),
+            ("^", MethodOps::BitXor),
+            ("<<", MethodOps::Shl),
+            (">>", MethodOps::Shr),
+            ("<", MethodOps::Lt),
+            ("<=", MethodOps::LtEq),
+            (">", MethodOps::Gt),
+            (">=", MethodOps::GtEq),
+            ("!=", MethodOps::BangEq),
+            ("..", MethodOps::DotDot),
+            ("...", MethodOps::TripleDot),
+        ]
+    }
+
+    #[test]
+    fn test_a_binary_operator_is_read() {
+        let (source, mut result) = read_accessor(
+            Interner::new(),
+            "+(o: Num): Num { 1 }",
+            "operator",
+            false,
+            false,
+        );
+        let o = result.interner.intern("o");
+        let method = method_of(&members_of(&result)[0]);
+        let (op, params) = operator_of(&method.signature.0);
+        assert_eq!(*op, MethodOps::Plus);
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].0.name.0, o);
+        assert_eq!(text(&source, &params[0].1), "o: Num");
+        assert_eq!(text(&source, &method.signature.1), "+(o: Num)");
+        assert_eq!(text(&source, &method.ret.as_ref().unwrap().1), "Num");
+        assert_eq!(method.body.len(), 1);
+    }
+
+    #[test]
+    fn test_every_binary_operator_is_read() {
+        let mut interner = Interner::new();
+        for (token, expected) in binary_operators() {
+            let member = format!("{token}(o: Num): Num {{ 1 }}");
+            let (source, result) = read_accessor(interner, &member, "operator", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            let (op, params) = operator_of(&method.signature.0);
+            assert_eq!(*op, expected, "{member:?}");
+            assert_eq!(params.len(), 1, "{member:?}");
+            assert_eq!(
+                text(&source, &method.signature.1),
+                format!("{token}(o: Num)"),
+                "{member:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_equality_operator_is_read() {
+        let (source, result) = read_accessor(
+            Interner::new(),
+            "==(o: Num): Bool { 1 }",
+            "operator",
+            false,
+            false,
+        );
+        let method = method_of(&members_of(&result)[0]);
+        let (op, params) = operator_of(&method.signature.0);
+        assert_eq!(*op, MethodOps::EqEq);
+        assert_eq!(params.len(), 1);
+        assert_eq!(text(&source, &method.signature.1), "==(o: Num)");
+    }
+
+    #[test]
+    fn test_every_unary_operator_is_read() {
+        let mut interner = Interner::new();
+        for (token, expected) in [
+            ("-", MethodOps::Neg),
+            ("!", MethodOps::Bang),
+            ("~", MethodOps::Tilde),
+        ] {
+            let member = format!("{token}{{ 1 }}");
+            let (source, result) = read_accessor(interner, &member, "operator", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            let (op, params) = operator_of(&method.signature.0);
+            assert_eq!(*op, expected, "{member:?}");
+            assert!(params.is_empty(), "{member:?}");
+            assert_eq!(text(&source, &method.signature.1), token, "{member:?}");
+            assert_eq!(method.body.len(), 1, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_unary_operator_reads_its_return_type() {
+        let mut interner = Interner::new();
+        for (member, ret) in [
+            ("-: T { 1 }", "T"),
+            ("!: Bool { 1 }", "Bool"),
+            ("~: List<T> { 1 }", "List<T>"),
+        ] {
+            let (source, result) = read_accessor(interner, member, "operator", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            let (_, params) = operator_of(&method.signature.0);
+            assert!(params.is_empty(), "{member:?}");
+            assert_eq!(
+                text(&source, &method.ret.as_ref().unwrap().1),
+                ret,
+                "{member:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_minus_is_binary_with_a_parameter_list_and_unary_without_one() {
+        let source = "class A {\n  +(o: Num) { 1 }\n  -(o: Num) { 2 }\n  -{ 3 }\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let ops: Vec<_> = methods_of(&result)
+            .iter()
+            .map(|method| operator_of(&method.signature.0).0.clone())
+            .collect();
+        assert_eq!(ops, [MethodOps::Plus, MethodOps::Minus, MethodOps::Neg]);
+    }
+
+    #[test]
+    fn test_an_operator_without_a_return_type_has_none() {
+        let mut interner = Interner::new();
+        for member in ["+(o: Num) { 1 }", "-{ 1 }"] {
+            let (_, result) = read_accessor(interner, member, "operator", false, false);
+            assert!(
+                method_of(&members_of(&result)[0]).ret.is_none(),
+                "{member:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_operator_reads_its_return_type() {
+        let mut interner = Interner::new();
+        for (member, ret) in [
+            ("+(o: Num): Num { 1 }", "Num"),
+            ("+(o: Num): List<T> { 1 }", "List<T>"),
+            ("+(o: Num): ?T { 1 }", "?T"),
+            ("+(o: Num):\n  T { 1 }", "T"),
+        ] {
+            let (source, result) = read_accessor(interner, member, "operator", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(
+                text(&source, &method.ret.as_ref().unwrap().1),
+                ret,
+                "{member:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_operator_reads_the_statements_of_its_body() {
+        let mut interner = Interner::new();
+        for (member, count) in [
+            ("+(o: Num) {}", 0),
+            ("+(o: Num) { 1 }", 1),
+            ("+(o: Num) {\n    a\n    b\n  }", 2),
+            ("-{}", 0),
+            ("-{\n    a\n    b\n  }", 2),
+        ] {
+            let (_, result) = read_accessor(interner, member, "operator", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(method.body.len(), count, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_operator_header_may_wrap_over_lines() {
+        let mut interner = Interner::new();
+        for member in [
+            "+ (o: Num): Num { 1 }",
+            "+\n  (o: Num): Num { 1 }",
+            "+(\n    o: Num\n  ): Num { 1 }",
+            "+(o: Num)\n  { 1 }",
+            "-\n  { 1 }",
+        ] {
+            let (_, result) = read_accessor(interner, member, "operator", false, false);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_operator_signature_ends_at_its_last_token() {
+        let mut interner = Interner::new();
+        for member in ["+(o: Num)\n  { 1 }", "+(o: Num)\n\n  { 1 }"] {
+            let (source, result) = read_accessor(interner, member, "operator", false, false);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(
+                text(&source, &method.signature.1),
+                "+(o: Num)",
+                "{member:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_operator_parameter_without_a_type_is_a_warning() {
+        let source = "class A {\n  +(o) { 1 }\n}";
+        let result = parse(source);
+        assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+        let diagnostic = &result.diagnostics[0];
+        assert!(matches!(diagnostic.severity, Severity::Warning));
+        assert_eq!(diagnostic.message, "parameter does not define a type");
+        assert_eq!(text(source, &diagnostic.labels[0].span), "o");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        let (_, params) = operator_of(&methods[0].signature.0);
+        assert_eq!(params.len(), 1);
+        assert!(params[0].0.param_type.is_none());
+    }
+
+    #[test]
+    fn test_a_binary_operator_without_a_parameter_is_reported() {
+        let source = "class A {\n  +() { 1 }\n}";
+        let result = parse(source);
+        assert_eq!(messages(&result), vec!["empty parameter"]);
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        assert_eq!(shape_of(&methods[0].signature.0), "operator");
+    }
+
+    #[test]
+    fn test_a_binary_operator_with_two_parameters_is_reported() {
+        let source = "class A {\n  +(a: Num, b: Num) { 1 }\n}";
+        let result = parse(source);
+        assert_eq!(
+            messages(&result),
+            vec!["invalid number of parameters for operator method"]
+        );
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        assert_eq!(shape_of(&methods[0].signature.0), "operator");
+    }
+
+    #[test]
+    fn test_an_operator_that_is_only_unary_takes_no_parameter_list() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  !(o: Num) { 1 }\n}",
+            "class A {\n  ~(o: Num) { 1 }\n}",
+        ] {
+            let result = parse_caught(interner, source);
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_token_that_is_not_an_overloadable_operator_is_reported() {
+        let mut interner = Interner::new();
+        for (member, token) in [
+            ("&&(o: Num) { 1 }", "&&"),
+            ("||(o: Num) { 1 }", "||"),
+            ("=(o: Num) { 1 }", "="),
+            ("?(o: Num) { 1 }", "?"),
+        ] {
+            let source = format!("class A {{\n  {member}\n}}");
+            let result = parse_caught(interner, &source);
+            assert_eq!(
+                messages(&result)[0],
+                "expected member name, operator or subscript",
+                "{member:?}"
+            );
+            assert_eq!(
+                text(&source, &result.diagnostics[0].labels[0].span),
+                token,
+                "{member:?}"
+            );
+            assert_eq!(class_decls(&result).len(), 1, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_operator_may_pin_its_result_to_its_parameter() {
+        read_accessor(
+            Interner::new(),
+            "+(o: &Num): &Num from(o) { 1 }",
+            "operator",
+            false,
+            false,
+        );
+    }
+
+    #[test]
+    fn test_an_operator_pin_must_name_a_parameter() {
+        let source = "class A {\n  +(o: &Num): &Num from(zz) { 1 }\n}";
+        let result = parse(source);
+        assert_eq!(messages(&result), vec!["unknown parameter"]);
+        assert_eq!(text(source, &result.diagnostics[0].labels[0].span), "zz");
+        assert_eq!(methods_of(&result).len(), 1);
+    }
+
+    #[test]
+    fn test_a_mut_operator_is_read() {
+        let mut interner = Interner::new();
+        for (member, expected) in [
+            ("mut +(o: Num) { 1 }", MethodOps::Plus),
+            ("mut +(o: Num) {\n    1\n  }", MethodOps::Plus),
+            ("mut -{ 1 }", MethodOps::Neg),
+        ] {
+            let (_, result) = read_accessor(interner, member, "operator", true, false);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(*operator_of(&method.signature.0).0, expected, "{member:?}");
+            assert_eq!(method.body.len(), 1, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_take_operator_is_read() {
+        let mut interner = Interner::new();
+        for (member, expected) in [
+            ("take +(o: Num) { 1 }", MethodOps::Plus),
+            ("take +(o: Num) {\n    1\n  }", MethodOps::Plus),
+            ("take !{ 1 }", MethodOps::Bang),
+        ] {
+            let (_, result) = read_accessor(interner, member, "operator", false, true);
+            let method = method_of(&members_of(&result)[0]);
+            assert_eq!(*operator_of(&method.signature.0).0, expected, "{member:?}");
+            assert_eq!(method.body.len(), 1, "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_mut_modifier_on_the_line_before_an_operator_is_read() {
+        let mut interner = Interner::new();
+        for member in ["mut\n  +(o: Num) { 1 }", "mut\n  -{ 1 }"] {
+            let (_, result) = read_accessor(interner, member, "operator", true, false);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_take_modifier_on_the_line_before_an_operator_is_read() {
+        let mut interner = Interner::new();
+        for member in ["take\n  +(o: Num) { 1 }", "take\n  -{ 1 }"] {
+            let (_, result) = read_accessor(interner, member, "operator", false, true);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_operator_with_both_mut_and_take_is_reported_once() {
+        let mut interner = Interner::new();
+        for (member, message, label) in [
+            ("mut take +(o: Num) { 1 }", "unexpected 'mut'", "mut take"),
+            ("take mut +(o: Num) { 1 }", "unexpected 'take'", "take mut"),
+            ("mut take -{ 1 }", "unexpected 'mut'", "mut take"),
+        ] {
+            interner =
+                read_conflicting_modifiers(interner, member, "operator", message, label).interner;
+        }
+    }
+
+    #[test]
+    fn test_a_repeated_mut_on_an_operator_is_reported_once() {
+        let result = read_conflicting_modifiers(
+            Interner::new(),
+            "mut mut +(o: Num) { 1 }",
+            "operator",
+            "unexpected 'mut'",
+            "mut mut",
+        );
+        let method = methods_of(&result)[0];
+        assert!(method.mutable && !method.take);
+    }
+
+    #[test]
+    fn test_a_repeated_take_on_an_operator_is_reported_once() {
+        let result = read_conflicting_modifiers(
+            Interner::new(),
+            "take take +(o: Num) { 1 }",
+            "operator",
+            "unexpected 'take'",
+            "take take",
+        );
+        let method = methods_of(&result)[0];
+        assert!(method.take && !method.mutable);
+    }
+
+    #[test]
+    fn test_attributes_before_an_operator_belong_to_it() {
+        let mut interner = Interner::new();
+        for (member, count, tail) in [
+            ("#a\n  +(o: Num) { 1 }", 1, "+(o: Num) { 1 }"),
+            ("#a\n  #b\n  -{ 1 }", 2, "-{ 1 }"),
+            ("#a\n  mut +(o: Num) { 1 }", 1, "mut +(o: Num) { 1 }"),
+        ] {
+            let source = format!("class A {{\n  {member}\n}}");
+            let result = parse_with(interner, &source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{member:?}");
+            assert_eq!(method_of(&members[0]).attributes.len(), count, "{member:?}");
+            assert!(text(&source, &members[0].1).ends_with(tail), "{member:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_attributes_do_not_move_between_operators() {
+        let source = "class A {\n  +(o: Num) { 1 }\n  #a\n  -{ 2 }\n  <(o: Num) { 3 }\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let counts: Vec<_> = methods_of(&result)
+            .iter()
+            .map(|method| method.attributes.len())
+            .collect();
+        assert_eq!(counts, [0, 1, 0]);
+    }
+
+    #[test]
+    fn test_a_foreign_operator_has_no_body() {
+        let mut interner = Interner::new();
+        for (source, member) in [
+            (
+                "class A {\n  foreign +(o: Num): Num\n}",
+                "foreign +(o: Num): Num",
+            ),
+            ("class A {\n  foreign -: T\n}", "foreign -: T"),
+            ("foreign class A {\n  +(o: Num): Num\n}", "+(o: Num): Num"),
+            ("foreign class A {\n  !: Bool\n}", "!: Bool"),
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(members.len(), 1, "{source:?}");
+            let method = method_of(&members[0]);
+            assert_eq!(shape_of(&method.signature.0), "operator", "{source:?}");
+            assert!(method.is_foreign && method.body.is_empty(), "{source:?}");
+            assert_eq!(text(source, &members[0].1), member, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_foreign_operator_with_a_body_is_reported() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  foreign +(o: Num): Num { 1 }\n}",
+            "foreign class A {\n  +(o: Num): Num { 1 }\n}",
+        ] {
+            let result = parse_with(interner, source);
+            assert_eq!(messages(&result)[0], "unexpected '{'", "{source:?}");
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_operator_without_a_body_is_reported_without_losing_what_follows() {
+        let source = "class A {\n  +(o: Num): Num\n}";
+        let result = parse_caught(Interner::new(), source);
+        assert!(!result.diagnostics.is_empty());
+        assert!(
+            !messages(&result).contains(&"expected '}' after class body"),
+            "{:?}",
+            messages(&result)
+        );
+
+        let source = "class A {\n  +(o: Num): Num\n  f() {}\n}";
+        let mut result = parse_caught(result.interner, source);
+        assert!(!result.diagnostics.is_empty());
+        let f = result.interner.intern("f");
+        let kept: Vec<_> = methods_of(&result)
+            .iter()
+            .filter_map(|method| name_of(&method.signature.0))
+            .collect();
+        assert!(kept.contains(&f), "{kept:?}");
+    }
+
+    #[test]
+    fn test_an_operator_may_share_a_line_with_the_next_member() {
+        let mut interner = Interner::new();
+        for (source, texts) in [
+            (
+                "class A {\n  +(o: Num) { 1 } f() {}\n}",
+                ["+(o: Num) { 1 }", "f() {}"],
+            ),
+            ("class A {\n  -{ 1 } f() {}\n}", ["-{ 1 }", "f() {}"]),
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            let members = members_of(&result);
+            assert_eq!(member_kinds(members), ["operator", "named"], "{source:?}");
+            assert_eq!(member_texts(source, members), texts, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_operators_are_read_among_other_members_in_source_order() {
+        let source =
+            "class A {\n  f() {}\n  +(o: Num) { 1 }\n  g { 2 }\n  -{ 3 }\n  var _x: Num\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let members = members_of(&result);
+        assert_eq!(
+            member_kinds(members),
+            ["named", "operator", "getter", "operator", "field"]
+        );
+        assert_eq!(
+            member_texts(source, members),
+            [
+                "f() {}",
+                "+(o: Num) { 1 }",
+                "g { 2 }",
+                "-{ 3 }",
+                "var _x: Num"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_an_operator_may_be_overloaded_on_the_type_of_its_parameter() {
+        let source = "class A {\n  +(o: Num) { 1 }\n  +(o: Str) { 2 }\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        assert_eq!(member_kinds(members_of(&result)), ["operator", "operator"]);
+        assert_eq!(
+            member_texts(source, members_of(&result)),
+            ["+(o: Num) { 1 }", "+(o: Str) { 2 }"]
+        );
+    }
+
+    #[test]
+    fn test_each_class_keeps_its_own_operators() {
+        let source = "class A {\n  +(o: Num) { 1 }\n}\nclass B {\n  -{ 2 }\n  <(o: Num) { 3 }\n}";
+        let result = parse(source);
+        assert_clean(&result);
+        let classes = class_decls(&result);
+        assert_eq!(classes.len(), 2);
+        assert_eq!(member_kinds(&classes[0].members), ["operator"]);
+        assert_eq!(member_kinds(&classes[1].members), ["operator", "operator"]);
+        assert_eq!(
+            member_texts(source, &classes[1].members),
+            ["-{ 2 }", "<(o: Num) { 3 }"]
+        );
+    }
+
+    #[test]
+    fn test_an_unclosed_operator_parameter_list_is_reported_and_the_operator_kept() {
+        let source = "class A {\n  +(o: Num {}\n}";
+        let result = parse(source);
+        assert_eq!(messages(&result), vec!["expected ')'"]);
+        assert_eq!(text(source, &result.diagnostics[0].labels[0].span), "{");
+        let methods = methods_of(&result);
+        assert_eq!(methods.len(), 1);
+        assert_eq!(operator_of(&methods[0].signature.0).1.len(), 1);
+    }
+
+    #[test]
+    fn test_an_unclosed_operator_body_is_reported_and_the_operator_kept() {
+        let mut interner = Interner::new();
+        for (source, member) in [
+            ("class A {\n  +(o: Num) {", "+(o: Num) {"),
+            ("class A {\n  -{", "-{"),
+        ] {
+            let result = parse_with(interner, source);
+            assert_eq!(
+                messages(&result),
+                vec!["expected '}'", "expected '}' after class body"],
+                "{source:?}"
+            );
+            assert_eq!(
+                member_texts(source, members_of(&result)),
+                vec![member],
+                "{source:?}"
+            );
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_operator_cut_off_at_the_end_of_the_source_is_reported() {
+        let mut interner = Interner::new();
+        for source in [
+            "class A {\n  +",
+            "class A {\n  +(",
+            "class A {\n  +(o",
+            "class A {\n  +(o:",
+            "class A {\n  +(o: Num",
+            "class A {\n  +(o: Num)",
+            "class A {\n  +(o: Num):",
+            "class A {\n  +(o: Num): T",
+            "class A {\n  -",
+            "class A {\n  <",
+            "class A {\n  ...",
+        ] {
+            let result = parse_caught(interner, source);
+            assert_eq!(class_decls(&result).len(), 1, "{source:?}");
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            module_texts(source, &result);
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_every_cut_of_a_class_with_operators_is_read_without_a_panic_or_a_hang() {
+        let mut interner = Interner::new();
+        let source = "#a\nclass A<T> {\n  +(o: Num): Num { 1 }\n  mut -(o: Num) {}\n  take !{ 1 }\n  #b\n  foreign ~: T\n  foreign <<(o: Num): Num\n  -: T {}\n  +(\n    o: Num\n  ): Num {}\n}\nclass B {\n  ...(o: Num) {}\n}\n";
         for at in 0..=source.len() {
             if !source.is_char_boundary(at) {
                 continue;

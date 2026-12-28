@@ -1222,6 +1222,7 @@ mod protocol_decl_test {
                     MethodSig::Construct { .. } => "construct",
                     MethodSig::Subscript(_) => "subscript",
                     MethodSig::SubscriptSetter { .. } => "subscript setter",
+                    MethodSig::Operator { .. } => "operator",
                     _ => "other",
                 },
             })
@@ -1562,5 +1563,56 @@ mod protocol_decl_test {
                 "g { 2 }"
             ]
         );
+    }
+
+    // ---- Operators ----
+
+    #[test]
+    fn test_a_protocol_reads_a_binary_operator_with_a_default_body() {
+        read_accessor(
+            Interner::new(),
+            "+(o: Num): Num { 1 }",
+            "operator",
+            false,
+            false,
+        );
+    }
+
+    #[test]
+    fn test_a_protocol_reads_a_unary_operator_with_a_default_body() {
+        read_accessor(Interner::new(), "-: T { 1 }", "operator", false, false);
+    }
+
+    #[test]
+    fn test_a_protocol_reads_a_mut_operator() {
+        read_accessor(
+            Interner::new(),
+            "mut +(o: Num) { 1 }",
+            "operator",
+            true,
+            false,
+        );
+    }
+
+    #[test]
+    fn test_a_protocol_reads_a_take_unary_operator() {
+        read_accessor(Interner::new(), "take !{ 1 }", "operator", false, true);
+    }
+
+    #[test]
+    fn test_a_protocol_keeps_its_operators_next_to_its_other_members() {
+        let source = "protocol A {\n  f() {}\n  +(o: Num) { 1 }\n  -{ 2 }\n  g { 3 }\n}";
+        let ((stmt, _), _) = clean_with(Interner::new(), source);
+        let decl = protocol(&stmt);
+        assert_eq!(
+            member_shapes(decl),
+            ["named", "operator", "operator", "getter"]
+        );
+        let texts: Vec<_> = decl
+            .members
+            .iter()
+            .map(|(_, span)| &source[span.clone()])
+            .collect();
+        assert_eq!(texts, ["f() {}", "+(o: Num) { 1 }", "-{ 2 }", "g { 3 }"]);
     }
 }

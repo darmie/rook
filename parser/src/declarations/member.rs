@@ -4,7 +4,7 @@ use rook_diagnostics::Diagnostic;
 
 use crate::{
     Parser,
-    ast::{Attribute, Member, Method, MethodSig, Module, Stmt, Type},
+    ast::{self, Attribute, Member, Method, MethodOps, MethodSig, Module, Stmt, Type},
     lexer::Token,
 };
 
@@ -355,6 +355,9 @@ impl Parser {
                     Some(Token::Ident | Token::Field | Token::StaticField | Token::LeftBracket) => {
                         break;
                     }
+                    Some(k) if ast::is_method_op(k) => {
+                        break;
+                    }
                     Some(Token::Var) => {
                         return Err(Diagnostic::error(
                             "expected member name, operator or subscript",
@@ -526,9 +529,9 @@ impl Parser {
                 };
 
                 self.skip_new_lines();
-                if self.check(&Token::Gt) {
+                if self.check(&Token::Lt) {
                     self.diagnostics.push(
-                        Diagnostic::error("unexpected '>'")
+                        Diagnostic::error("unexpected '<'")
                             .with_label(self.cur_span(), "here")
                             .with_note("Subscript can not take a type parameter"),
                     );
@@ -547,6 +550,81 @@ impl Parser {
                     ))
                 } else {
                     Some(((MethodSig::Subscript(params), start..end), vec![]))
+                }
+            }
+            Some(k) if ast::is_method_op(&k) => {
+                let op_token = k.clone();
+                self.advance();
+                let mut end = self.prev_span().end;
+                let op_span = self.prev_span();
+                self.skip_new_lines();
+
+                // Non-unary
+                if self.check(&Token::LeftParen) {
+                    self.advance();
+                    self.skip_new_lines();
+                    let params = self.parse_params();
+                    if params.is_empty() {
+                        self.diagnostics.push(
+                            Diagnostic::error("empty parameter")
+                                .with_label(self.cur_span(), "here")
+                                .with_note("Subscript setter must have at least one parameter"),
+                        );
+                    } else if params.len() > 1 {
+                        self.diagnostics.push(
+                            Diagnostic::error("invalid number of parameters for operator method")
+                                .with_label(self.cur_span(), "here")
+                                .with_note(
+                                    "Non-unary operator method must have at only one parameter",
+                                ),
+                        );
+                    }
+                    self.skip_new_lines();
+                    self.expect(&Token::RightParen, "expected ')'");
+                    end = self.prev_span().end;
+                    self.skip_new_lines();
+                    if self.check(&Token::Lt) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected '<'")
+                                .with_label(self.cur_span(), "here")
+                                .with_note("Operator method can not take a type parameter"),
+                        );
+                    }
+
+                    let op = ast::to_method_op(op_token, false);
+
+                    match op {
+                        MethodOps::Bang | MethodOps::Tilde => {
+                            self.diagnostics.push(
+                                Diagnostic::error("unexpected operator")
+                                    .with_label(op_span, "here"),
+                            );
+                        }
+                        _ => {}
+                    }
+
+                    let method_sig = MethodSig::Operator { op, params };
+
+                    Some(((method_sig, start..end), vec![]))
+                } else {
+                    let op = ast::to_method_op(op_token, true);
+                    if !is_foreign {
+                        match op {
+                            MethodOps::Bang | MethodOps::Tilde | MethodOps::Neg => {}
+                            _ => {
+                                self.diagnostics.push(
+                                    Diagnostic::error("unexpected operator")
+                                        .with_label(self.cur_span(), "here")
+                                        .with_note(
+                                            "Only '-', '!' or '~' can be unary operator methods",
+                                        ),
+                                );
+                            }
+                        }
+                    }
+
+                    let method_sig = MethodSig::Operator { op, params: vec![] };
+                    Some(((method_sig, start..end), vec![]))
                 }
             }
             _ => {
