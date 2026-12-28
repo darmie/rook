@@ -163,6 +163,7 @@ impl Parser {
         start: usize,
         attributes: Vec<Spanned<Attribute>>,
         is_foreign_class: bool,
+        is_protocol: bool
     ) -> Result<bool, Diagnostic> {
         let mut modifiers: Vec<MemberModifiers> = vec![];
         // static consumed and unused in parser_field could spill over, let's capture it
@@ -242,6 +243,18 @@ impl Parser {
                                 .with_label(start..end, "deinitializer cannot be static"),
                         );
                         break;
+                    }else if is_protocol {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'deinit'")
+                                .with_label(start..end, "here"),
+                        );
+                        break;
+                    } else if is_constructor {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'constructor'")
+                                .with_label(start..end, "here"),
+                        );
+                        break;
                     } else if modifiers.contains(&MemberModifiers::Foreign) {
                         self.diagnostics.push(
                             Diagnostic::error("unexpected 'foreign'")
@@ -264,7 +277,7 @@ impl Parser {
                         );
                         break;
                     }
-                    modifiers.push(MemberModifiers::Static);
+                    modifiers.push(MemberModifiers::Deinit);
                     self.skip_new_lines();
                 }
                 Some(Token::Static) => {
@@ -284,6 +297,11 @@ impl Parser {
                     } else if modifiers.contains(&MemberModifiers::Mut) {
                         self.diagnostics.push(
                             Diagnostic::error("unexpected 'mut'").with_label(start..end, "here"),
+                        );
+                        break;
+                    } else if modifiers.contains(&MemberModifiers::Deinit) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'deinit'").with_label(start..end, "here"),
                         );
                         break;
                     } else {
@@ -323,6 +341,11 @@ impl Parser {
                             Diagnostic::error("unexpected 'static'").with_label(start..end, "here"),
                         );
                         break;
+                    } else if modifiers.contains(&MemberModifiers::Deinit) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'deinit'").with_label(start..end, "here"),
+                        );
+                        break;
                     } else {
                         modifiers.push(MemberModifiers::Mut);
                         self.skip_new_lines();
@@ -346,16 +369,48 @@ impl Parser {
                             Diagnostic::error("unexpected 'static'").with_label(start..end, "here"),
                         );
                         break;
+                    } else if modifiers.contains(&MemberModifiers::Deinit) {
+                        self.diagnostics.push(
+                            Diagnostic::error("unexpected 'deinit'").with_label(start..end, "here"),
+                        );
+                        break;
                     } else {
                         modifiers.push(MemberModifiers::Take);
                         self.skip_new_lines();
                     }
                 }
                 _ => match self.peek() {
-                    Some(Token::Ident | Token::Field | Token::StaticField | Token::LeftBracket) => {
+                    Some(Token::Ident | Token::Field | Token::StaticField | Token::LeftBracket)
+                        if !modifiers.contains(&MemberModifiers::Deinit) =>
+                    {
                         break;
                     }
-                    Some(k) if ast::is_method_op(k) => {
+                    Some(Token::Ident | Token::Field | Token::StaticField | Token::LeftBracket)
+                        if modifiers.contains(&MemberModifiers::Deinit) =>
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "unexpected name, operator or subscript for 'deinit'",
+                            )
+                            .with_label(self.cur_span(), "here"),
+                        );
+                        break;
+                    }
+                    Some(k)
+                        if ast::is_method_op(k)
+                            && !modifiers.contains(&MemberModifiers::Deinit) =>
+                    {
+                        break;
+                    }
+                    Some(k)
+                        if ast::is_method_op(k) && modifiers.contains(&MemberModifiers::Deinit) =>
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "unexpected name, operator or subscript for 'deinit'",
+                            )
+                            .with_label(self.cur_span(), "here"),
+                        );
                         break;
                     }
                     Some(Token::Var) => {
@@ -366,6 +421,9 @@ impl Parser {
                         .with_label(self.cur_span(), "here"));
                     }
                     _ => {
+                        if modifiers.contains(&MemberModifiers::Deinit) {
+                            break;
+                        }
                         return Err(Diagnostic::error(
                             "expected member name, operator or subscript",
                         )
@@ -634,16 +692,10 @@ impl Parser {
                             .with_label(self.cur_span(), "here"),
                     );
                 }
-                None
+
+                Some(((MethodSig::Deinit, start..self.prev_span().end), vec![]))
             }
         };
-
-        if modifiers.contains(&MemberModifiers::Deinit) && sig.is_some() {
-            return Err(
-                Diagnostic::error("unexpected name, operator or subscript for 'deinit'")
-                    .with_label(self.cur_span(), "here"),
-            );
-        }
 
         let mut incomplete_from_parse = false;
         let mut pinned_borrows: Vec<Spanned<SymbolId>> = vec![];
@@ -702,6 +754,7 @@ impl Parser {
                     .with_note("Foreign method cannot have body"));
             }
             self.advance();
+
             if let Some((sig, type_args)) = sig {
                 let mut statements = Module::new();
 
@@ -727,7 +780,6 @@ impl Parser {
                 self.skip_new_lines();
                 self.expect(&Token::RightBrace, "expected '}'");
                 let end = self.prev_span().end;
-
                 members.push((
                     Member::Method(Method {
                         signature: sig,
@@ -810,6 +862,7 @@ impl Parser {
                                 start,
                                 attributes,
                                 is_foreign_class,
+                                false
                             ) {
                                 Ok(res) => {
                                     if !res {
@@ -831,7 +884,7 @@ impl Parser {
                     }
                 }
             } else {
-                match self.parse_method(&mut members, start, attributes, is_foreign_class) {
+                match self.parse_method(&mut members, start, attributes, is_foreign_class, true) {
                     Ok(res) => {
                         if !res {
                             self.diagnostics

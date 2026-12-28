@@ -351,6 +351,8 @@ pub enum MethodSig {
         name: SymbolId,
         params: Vec<Spanned<Parameter>>,
     },
+    
+    Deinit
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -919,6 +921,7 @@ mod ast_tests {
             MethodSig::SubscriptSetter { .. } => 4,
             MethodSig::Operator { .. } => 5,
             MethodSig::Construct { .. } => 6,
+            MethodSig::Deinit => 7,
         }
     }
 

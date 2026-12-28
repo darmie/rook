@@ -1615,4 +1615,26 @@ mod protocol_decl_test {
             .collect();
         assert_eq!(texts, ["f() {}", "+(o: Num) { 1 }", "-{ 2 }", "g { 3 }"]);
     }
+
+    // ---- deinit ----
+
+    #[test]
+    fn test_a_protocol_rejects_a_deinit() {
+        let mut interner = Interner::new();
+        for source in [
+            "protocol A {\n  deinit {}\n}",
+            "protocol A {\n  deinit { 1 }\n}",
+        ] {
+            let result = parse_bounded_with(interner, source);
+            assert!(!result.diagnostics.is_empty(), "{source:?}");
+            assert!(
+                result
+                    .module
+                    .iter()
+                    .any(|(stmt, _)| matches!(stmt, Stmt::Protocol(_))),
+                "{source:?}"
+            );
+            interner = result.interner;
+        }
+    }
 }
