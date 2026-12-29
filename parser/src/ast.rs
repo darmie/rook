@@ -255,16 +255,16 @@ pub enum Expr {
     /// Closure / Block argument: `{ |params| body }`
     Closure {
         params: Vec<Spanned<SymbolId>>,
-        body: Box<Spanned<Stmt>>,
+        body: Vec<Spanned<Stmt>>,
     },
 
     /// Move: An owning closure
     Move {
         params: Vec<Spanned<SymbolId>>,
-        body: Box<Spanned<Stmt>>,
+        body: Vec<Spanned<Stmt>>,
     },
     /// Unsafe block: `unsafe { p.read() }`
-    Unsafe(Box<Spanned<Stmt>>),
+    Unsafe(Vec<Spanned<Stmt>>),
 
     /// Parentheses: `(expr)`
     Paren(Box<Spanned<Expr>>),
@@ -588,6 +588,11 @@ mod ast_tests {
         Box::new(sp(Stmt::Break))
     }
 
+    /// A closure body: a list of statements.
+    fn brk_body() -> Vec<Spanned<Stmt>> {
+        vec![sp(Stmt::Break)]
+    }
+
     fn param(n: usize) -> Spanned<Parameter> {
         sp(Parameter {
             name: sp(sym(n)),
@@ -783,13 +788,13 @@ mod ast_tests {
             },
             Expr::Closure {
                 params: vec![sp(sym(1))],
-                body: brk(),
+                body: brk_body(),
             },
             Expr::Move {
                 params: vec![sp(sym(1))],
-                body: brk(),
+                body: brk_body(),
             },
-            Expr::Unsafe(brk()),
+            Expr::Unsafe(brk_body()),
         ]
     }
 
@@ -1238,7 +1243,7 @@ mod ast_tests {
             block_args: block.then(|| {
                 bx(Expr::Closure {
                     params: vec![],
-                    body: brk(),
+                    body: brk_body(),
                 })
             }),
             has_parens,
@@ -1352,41 +1357,41 @@ mod ast_tests {
     fn closure_and_move_with_the_same_parts_are_distinct() {
         let closure = Expr::Closure {
             params: vec![sp(sym(1))],
-            body: brk(),
+            body: brk_body(),
         };
         let owning = Expr::Move {
             params: vec![sp(sym(1))],
-            body: brk(),
+            body:brk_body(),
         };
         assert_ne!(closure, owning);
         assert_ne!(
             closure,
             Expr::Closure {
                 params: vec![sp(sym(1)), sp(sym(2))],
-                body: brk(),
+                body: brk_body(),
             }
         );
         assert_ne!(
             closure,
             Expr::Closure {
                 params: vec![sp(sym(1))],
-                body: Box::new(sp(Stmt::Continue)),
+                body: vec![sp(Stmt::Continue)],
             }
         );
     }
 
     #[test]
     fn unsafe_block_compares_its_body() {
-        assert_eq!(Expr::Unsafe(brk()), Expr::Unsafe(brk()));
+        assert_eq!(Expr::Unsafe(brk_body()), Expr::Unsafe(brk_body()));
         assert_ne!(
-            Expr::Unsafe(brk()),
-            Expr::Unsafe(Box::new(sp(Stmt::Continue)))
+            Expr::Unsafe(brk_body()),
+            Expr::Unsafe(vec![sp(Stmt::Continue)])
         );
         assert_ne!(
-            Expr::Unsafe(brk()),
+            Expr::Unsafe(brk_body()),
             Expr::Closure {
                 params: vec![],
-                body: brk()
+                body: brk_body()
             }
         );
     }

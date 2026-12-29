@@ -228,7 +228,7 @@ impl Parser {
                         &Token::LeftBrace,
                         &format!("expected '{}' for func '{}'", "{", fn_name),
                     );
-                    // self.skip_new_lines();
+
                     while let Some(stmt) = self.declaration() {
                         self.skip_new_lines();
                         match &stmt.0 {
