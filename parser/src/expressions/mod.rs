@@ -134,7 +134,7 @@ impl Parser {
             };
 
             self.skip_new_lines();
-        
+
             let has_parens = self.check(&Token::LeftParen);
             let args = if self.check(&Token::LeftParen) {
                 self.advance();
@@ -222,6 +222,7 @@ impl Parser {
             )
         }
 
+        self.skip_new_lines();
         let method_type_args = if self.check(&Token::Lt) {
             self.advance();
             self.expect(&Token::Ident, "expected type parameter");
@@ -243,8 +244,41 @@ impl Parser {
             self.expect(&Token::Gt, "expected '>'");
             params
         } else {
+            if self.previous().token == Token::Newline {
+                self.curr_pos -= 1; //step back from last consumed new line
+            }
+
             vec![]
         };
+
+        if let Some(closure) = self.parse_block_args() {
+            self.skip_new_lines();
+            if self.check(&Token::Dot) {
+                return self.call_expression(
+                    receiver_is_method(
+                        reciever,
+                        method_type_args,
+                        vec![],
+                        Some(closure.clone()),
+                        false,
+                        start..closure.1.end,
+                    ),
+                    start,
+                );
+            }
+            return receiver_is_method(
+                reciever,
+                method_type_args,
+                vec![],
+                Some(closure.clone()),
+                false,
+                start..closure.1.end,
+            );
+        } else {
+            if self.previous().token == Token::LeftBrace {
+                self.curr_pos -= 1; //step back from last consumed '{'
+            }
+        }
 
         self.skip_new_lines();
         if self.check(&Token::Dot) {
@@ -295,17 +329,24 @@ impl Parser {
             }
             self.skip_new_lines();
             self.expect(&Token::RightParen, "expected ')'");
-            let end = self.prev_span().end;
+
+
+            let block_args = self.parse_block_args();
+            if block_args.is_none() && self.previous().token == Token::LeftBrace {
+                self.curr_pos -= 1; //step back from last consumed '{'
+            }
+           let end = self.prev_span().end;
 
             self.skip_new_lines();
             if self.check(&Token::Dot) {
                 self.skip_new_lines();
+
                 self.call_expression(
                     receiver_is_method(
                         reciever.clone(),
                         method_type_args.clone(),
                         args.clone(),
-                        None,
+                         block_args,
                         has_parens,
                         start..end,
                     ),
@@ -316,7 +357,7 @@ impl Parser {
                     reciever,
                     method_type_args,
                     args,
-                    None,
+                    block_args,
                     has_parens,
                     start..end,
                 )
@@ -337,7 +378,7 @@ impl Parser {
                 let identity = self.previous().text.clone();
                 let span = self.previous().span.clone();
                 let sym = self.interner.intern(&identity);
-                self.skip_new_lines();
+
                 let start = span.start;
                 let call = self.call_expression((Expr::Ident(sym), span), start);
                 Some(call)
@@ -385,7 +426,7 @@ impl Parser {
                 let start = self.prev_span().start;
                 let mut items = vec![];
                 self.skip_new_lines();
-                
+
                 fn key_value(parser: &mut Parser) -> Option<(Spanned<Expr>, Spanned<Expr>)> {
                     let key_exp = parser.parse_expression();
 
@@ -3014,6 +3055,245 @@ mod expression_test {
     fn test_every_cut_of_a_call_with_a_block_is_read_without_a_panic_or_a_hang() {
         let mut interner = Interner::new();
         let source = "x.y {|| }\nx.y(1) { |a| a }\nx.y { |a, b|\n a\n b\n}\nx.y({ |a| a })\nx.y {|| x.z {|| } }\n";
+        for at in 0..=source.len() {
+            if !source.is_char_boundary(at) {
+                continue;
+            }
+            for cut in [&source[..at], &source[at..]] {
+                let result = run_bounded(interner, cut);
+                if let Some((_, span)) = &result.expr {
+                    assert!(span.start <= span.end && span.end <= cut.len(), "{cut:?}");
+                    let _ = &cut[span.clone()];
+                }
+                interner = result.interner;
+            }
+        }
+    }
+
+    // ---- Trailing blocks after a direct call ----
+    //
+    // `x {|| }`, `x(1) { |a| a }` and `x<U32>(1) {|| }` have no receiver. A
+    // block starts with a pipe, so `{||` is a block with no parameters.
+
+    #[test]
+    fn test_a_direct_call_reads_a_trailing_block() {
+        let mut interner = Interner::new();
+        for (source, has_parens, arguments, type_args) in [
+            ("x {|| }", false, vec![], 0),
+            ("x {||}", false, vec![], 0),
+            ("x{|| }", false, vec![], 0),
+            ("x() {|| }", true, vec![], 0),
+            ("x(1) {|| }", true, vec!["1"], 0),
+            ("x(1, 2) {|| }", true, vec!["1", "2"], 0),
+            ("x<U32> {|| }", false, vec![], 1),
+            ("x<U32>(1) {|| }", true, vec!["1"], 1),
+        ] {
+            let (parser, expr) = read_whole_call(interner, source);
+            let call = direct_of(&expr.0);
+            assert_eq!(&source[call.method.1.clone()], "x", "{source:?}");
+            assert_eq!(call.has_parens, has_parens, "{source:?}");
+            assert_eq!(argument_texts(source, call.args), arguments, "{source:?}");
+            assert_eq!(call.type_args.len(), type_args, "{source:?}");
+            let block = block_of(&expr.0);
+            assert_eq!(closure_shape(source, block), (vec![], 0), "{source:?}");
+            assert_eq!(
+                &source[block.1.clone()],
+                &source[source.find('{').unwrap()..],
+                "{source:?}"
+            );
+            interner = parser.interner;
+        }
+    }
+
+    #[test]
+    fn test_the_body_of_a_direct_calls_trailing_block_is_read_statement_by_statement() {
+        let mut interner = Interner::new();
+        for (source, statements) in [
+            ("x {|| 1 }", 1),
+            ("x {||\n 1\n 2\n}", 2),
+            ("x {|| let a = 1\n a }", 2),
+            ("x {|| 1\n2 }", 2),
+            ("x {||\n}", 0),
+            ("x {|| x {|| } }", 1),
+        ] {
+            let (parser, expr) = read_whole_call(interner, source);
+            direct_of(&expr.0);
+            let (params, count) = closure_shape(source, block_of(&expr.0));
+            assert!(params.is_empty(), "{source:?}");
+            assert_eq!(count, statements, "{source:?}");
+            interner = parser.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_direct_calls_trailing_block_reads_its_parameters() {
+        let mut interner = Interner::new();
+        for (source, params, statements) in [
+            ("x { |a| a }", vec!["a"], 1),
+            ("x { |a, b| a }", vec!["a", "b"], 1),
+            ("x { |a, b, c| a }", vec!["a", "b", "c"], 1),
+            ("x(1) { |a| a }", vec!["a"], 1),
+            ("x(1, 2) { |a, b| a }", vec!["a", "b"], 1),
+            ("x<U32> { |a| a }", vec!["a"], 1),
+            ("x<U32>(1) { |a| a }", vec!["a"], 1),
+            ("x { |a|\n a\n}", vec!["a"], 1),
+            ("x { |a, b|\n a\n b\n}", vec!["a", "b"], 2),
+        ] {
+            let (parser, expr) = read_whole_call(interner, source);
+            direct_of(&expr.0);
+            let shape = closure_shape(source, block_of(&expr.0));
+            assert_eq!(shape, (params, statements), "{source:?}");
+            interner = parser.interner;
+        }
+    }
+
+    #[test]
+    fn test_the_text_after_a_direct_calls_trailing_block_is_left_unread() {
+        let mut interner = Interner::new();
+        for (source, read, next) in [
+            ("x {|| } z", "x {|| }", Some("z")),
+            ("x(1) {|| } z", "x(1) {|| }", Some("z")),
+            ("x<U32> {|| } z", "x<U32> {|| }", Some("z")),
+            ("x { |a| a } z", "x { |a| a }", Some("z")),
+            ("x {|| } // c", "x {|| }", None),
+        ] {
+            let (parser, expr) = run_with(interner, source);
+            assert!(
+                parser.diagnostics.is_empty(),
+                "{source:?}: {:?}",
+                messages(&parser)
+            );
+            let expr = expr.unwrap_or_else(|| panic!("{source:?}: no expression"));
+            assert_eq!(&source[expr.1.clone()], read, "{source:?}");
+            assert_eq!(next_text(&parser), next, "{source:?}");
+            interner = parser.interner;
+        }
+    }
+
+    #[test]
+    fn test_the_span_of_a_direct_call_with_a_trailing_block_ends_at_the_closing_brace() {
+        let mut interner = Interner::new();
+        for (source, read) in [
+            ("x {|| }\nz", "x {|| }"),
+            ("x(1) {|| }\nz", "x(1) {|| }"),
+            ("x {||\n1\n}\nz", "x {||\n1\n}"),
+        ] {
+            let (parser, expr) = run_with(interner, source);
+            assert!(
+                parser.diagnostics.is_empty(),
+                "{source:?}: {:?}",
+                messages(&parser)
+            );
+            let expr = expr.unwrap_or_else(|| panic!("{source:?}: no expression"));
+            assert_eq!(&source[expr.1.clone()], read, "{source:?}");
+            assert_eq!(next_text(&parser), Some("z"), "{source:?}");
+            interner = parser.interner;
+        }
+    }
+
+    #[test]
+    fn test_a_direct_call_with_a_trailing_block_may_start_a_chain() {
+        let mut interner = Interner::new();
+        for (source, receiver) in [
+            ("x {|| }.z", "x {|| }"),
+            ("x(1) {|| }.z(2)", "x(1) {|| }"),
+            ("x {|| }.z {|| }", "x {|| }"),
+        ] {
+            let (parser, expr) = read_call(interner, source);
+            let outer = call_of(&expr.0);
+            assert_eq!(&source[outer.receiver.1.clone()], receiver, "{source:?}");
+            assert_eq!(&source[expr.1.clone()], source, "{source:?}");
+            assert_eq!(next_text(&parser), None, "{source:?}");
+            interner = parser.interner;
+        }
+    }
+
+    // Runs the module parser, as the newline tests above do.
+    #[test]
+    fn test_a_direct_call_with_a_trailing_block_followed_by_a_newline_is_two_statements() {
+        let mut interner = Interner::new();
+        for source in [
+            "x {|| }\nz",
+            "x(1) {|| }\nz",
+            "x {|| 1\n2 }\nz",
+            "x {|| }\ny {|| }",
+        ] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            assert_eq!(statement_kinds(&result), ["expr", "expr"], "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    // A `{` that starts a statement is a block statement, so a block must
+    // start on the line of the call to belong to it.
+    #[test]
+    fn test_a_brace_on_the_line_after_a_direct_call_starts_a_block_statement() {
+        let mut interner = Interner::new();
+        for source in ["x\n{ }", "x(1)\n{ }", "x()\n{ 1 }"] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            assert_eq!(statement_kinds(&result), ["expr", "block"], "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    // Without a pipe, a `{` is not a block argument.
+    #[test]
+    fn test_a_brace_without_a_pipe_after_a_direct_call_is_a_block_statement() {
+        let mut interner = Interner::new();
+        for source in ["x { }", "x() { }", "x(1) { }", "x { 1 }", "x(1) { 1 }"] {
+            let result = parse_with(interner, source);
+            assert_clean(&result);
+            assert_eq!(statement_kinds(&result), ["expr", "block"], "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_argument_may_be_a_direct_call_with_a_trailing_block() {
+        let mut interner = Interner::new();
+        for (source, arguments) in [
+            ("x(y {|| })", vec!["y {|| }"]),
+            ("x(y { |a| a }, 1)", vec!["y { |a| a }", "1"]),
+            ("x(1, y {|| })", vec!["1", "y {|| }"]),
+            ("x.y(a {|| }, b)", vec!["a {|| }", "b"]),
+        ] {
+            let (parser, expr) = read_whole_call(interner, source);
+            let args = args_of(&expr.0);
+            assert_eq!(argument_texts(source, args), arguments, "{source:?}");
+            assert!(
+                matches!(
+                    args[arguments.iter().position(|a| a.contains('{')).unwrap()].0,
+                    Expr::Call {
+                        block_args: Some(_),
+                        ..
+                    }
+                ),
+                "{source:?}"
+            );
+            interner = parser.interner;
+        }
+    }
+
+    #[test]
+    fn test_an_unclosed_trailing_block_of_a_direct_call_is_reported_and_the_call_kept() {
+        let mut interner = Interner::new();
+        for source in ["x {||", "x {|| 1", "x(1) {||", "x<U32> {||"] {
+            let result = run_bounded(interner, source);
+            assert_eq!(result.messages, ["expected '}'"], "{source:?}");
+            let (expr, span) = result.expr.expect(source);
+            direct_of(&expr);
+            block_of(&expr);
+            assert_eq!(&source[span], source, "{source:?}");
+            interner = result.interner;
+        }
+    }
+
+    #[test]
+    fn test_every_cut_of_a_direct_call_with_a_block_is_read_without_a_panic_or_a_hang() {
+        let mut interner = Interner::new();
+        let source = "x {|| }\nx(1) { |a| a }\nx<U32>(1) {|| }\nx { |a, b|\n a\n b\n}\ny(z {|| })\nx {|| x {|| } }\n";
         for at in 0..=source.len() {
             if !source.is_char_boundary(at) {
                 continue;
