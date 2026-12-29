@@ -330,12 +330,11 @@ impl Parser {
             self.skip_new_lines();
             self.expect(&Token::RightParen, "expected ')'");
 
-
             let block_args = self.parse_block_args();
             if block_args.is_none() && self.previous().token == Token::LeftBrace {
                 self.curr_pos -= 1; //step back from last consumed '{'
             }
-           let end = self.prev_span().end;
+            let end = self.prev_span().end;
 
             self.skip_new_lines();
             if self.check(&Token::Dot) {
@@ -346,7 +345,7 @@ impl Parser {
                         reciever.clone(),
                         method_type_args.clone(),
                         args.clone(),
-                         block_args,
+                        block_args,
                         has_parens,
                         start..end,
                     ),

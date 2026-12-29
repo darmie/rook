@@ -332,7 +332,7 @@ pub enum MethodSig {
     Setter {
         name: SymbolId,
         param: Spanned<Parameter>,
-        type_args: Vec<Spanned<Type>>
+        type_args: Vec<Spanned<Type>>,
     },
 
     /// `[params]` — subscript getter.
@@ -905,7 +905,7 @@ mod ast_tests {
             MethodSig::Setter {
                 name: sym(1),
                 param: param(2),
-                type_args: vec![]
+                type_args: vec![],
             },
             MethodSig::Subscript(vec![param(1)]),
             MethodSig::SubscriptSetter {
@@ -1361,7 +1361,7 @@ mod ast_tests {
         };
         let owning = Expr::Move {
             params: vec![sp(sym(1))],
-            body:brk_body(),
+            body: brk_body(),
         };
         assert_ne!(closure, owning);
         assert_ne!(
